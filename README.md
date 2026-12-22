@@ -248,6 +248,8 @@ assets/         logo, social preview, screenshots
 | Simulate a reader and watch the feed adapt | `node scripts/simulate.mjs` |
 | Generate test data and train the ranker | `node scripts/simulate-many.mjs && npm run train` |
 | Build the `.deb` | `packaging/build-deb.sh` |
+| Why no notification yet? (dry run, sends nothing) | `npm run notify-check` |
+| Same commands as the `.deb` from a checkout | `ln -s "$PWD/bin/newsdesk" ~/.local/bin/` then `newsdesk start / stop / status / notify-check` |
 | Run a second copy side by side | `PORT=4700 PGPORT=5545 NEWSDESK_DATA=/tmp/nd ./start.sh` |
 
 Simulators create real users in your database; delete them afterwards.

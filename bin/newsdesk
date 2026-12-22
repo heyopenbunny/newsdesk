@@ -1,0 +1,15 @@
+#!/bin/sh
+# newsdesk start | stop | status | open | train | notify-check — for a source checkout.
+# (The .deb installs its own /usr/bin/newsdesk that runs the packaged copy.)
+DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+cd "$DIR" || exit 1
+NODE="${NODE:-node}"
+case "${1:-start}" in
+  start)        exec ./start.sh ;;
+  stop)         exec ./stop.sh ;;
+  status)       "$NODE" -e "fetch('http://127.0.0.1:${PORT:-4600}/api/stats').then(r=>r.json()).then(s=>console.log(s)).catch(()=>{console.log('not running');process.exit(1)})" ;;
+  open)         exec xdg-open "http://127.0.0.1:${PORT:-4600}/" ;;
+  train)        exec "$NODE" scripts/train-ranker.mjs ;;
+  notify-check) exec "$NODE" scripts/notify-check.mjs ;;
+  *) echo "usage: newsdesk [start|stop|status|open|train|notify-check]"; exit 2 ;;
+esac
