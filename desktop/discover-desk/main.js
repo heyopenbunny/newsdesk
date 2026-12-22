@@ -34,7 +34,7 @@ const MOBILE_UA = `Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (
 
 let win, tray, quitting = false;
 let hiddenAt = Date.now();
-let state = { width: 412, height: 880, alwaysOnTop: true, hideOnBlur: true };
+let state = { width: 412, height: 880, alwaysOnTop: true, hideOnBlur: true, adsAllowed: ['forbes.com'] };
 const loadState = () => { try { Object.assign(state, JSON.parse(fs.readFileSync(STATE_FILE(), 'utf8'))); } catch {} };
 const saveState = () => { try { fs.writeFileSync(STATE_FILE(), JSON.stringify(state)); } catch {} };
 
@@ -173,6 +173,31 @@ const BLOCKED = [
 ];
 const BLOCK_PATTERNS = BLOCKED.flatMap((d) => [`*://${d}/*`, `*://*.${d}/*`]);
 
+// Sites with an ad-blocker wall (Forbes: "We see you're using an ad blocker") get their ads
+// allowed — only them, remembered in state.adsAllowed. Every other story stays ad-free.
+const siteOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
+const allowsAds = (host) => (state.adsAllowed || []).some((d) => host === d || host.endsWith('.' + d));
+// The story a request belongs to: walk up from the requesting frame to the story's own frame
+// (a child of the app page), or the top of a top-level story view.
+function adsAllowedFor(frame) {
+  try {
+    let f = frame;
+    while (f && f.parent && f.parent !== win.webContents.mainFrame) f = f.parent;
+    return f ? allowsAds(siteOf(f.url)) : false;
+  } catch { return false; }
+}
+const AD_WALL = /using an ad ?blocker|disable (?:your )?ad ?block|turn off (?:your )?ad ?block|whitelist (?:us|our site|this site)|allow ads (?:on|for)|ad ?blocker (?:is )?(?:enabled|detected|on)/i;
+async function checkAdWall(frame) {
+  const host = siteOf(frame.url);
+  if (!host || allowsAds(host)) return false;
+  const text = await frame.executeJavaScript(`(document.body?.innerText || '').slice(0, 20000)`).catch(() => '');
+  if (!AD_WALL.test(text)) return false;
+  state.adsAllowed = [...new Set([...(state.adsAllowed || []), host])];
+  saveState();
+  frame.reload();
+  return true;
+}
+
 function sameSiteNone(cookie) {
   const parts = cookie.split(';').map((p) => p.trim()).filter((p) => !/^samesite=/i.test(p));
   if (!parts.some((p) => /^secure$/i.test(p))) parts.push('Secure');
@@ -190,7 +215,9 @@ function watchStoryFrames() {
       const frame = webFrameMain.fromId(pid, routingId);
       if (!frame || frame.parent !== win.webContents.mainFrame) return;   // only the story frame itself
       const text = await frame.executeJavaScript(`(document.title + ' ' + (document.body?.innerText || '').slice(0, 400))`);
-      if (BLOCK_PAGE.test(text) && String(text).length < 600) openTopLevel(frame.url);
+      if (BLOCK_PAGE.test(text) && String(text).length < 600) { openTopLevel(frame.url); return; }
+      // Ad-blocker walls often appear a moment after load, so look now and again shortly.
+      if (!(await checkAdWall(frame))) setTimeout(() => { if (!frame.isDestroyed?.()) checkAdWall(frame).catch(() => {}); }, 3000);
     } catch {}
   });
 }
@@ -255,7 +282,7 @@ function allowFraming(ses) {
     }
     cb({ responseHeaders: headers });
   });
-  ses.webRequest.onBeforeRequest({ urls: BLOCK_PATTERNS }, (_d, cb) => cb({ cancel: true }));
+  ses.webRequest.onBeforeRequest({ urls: BLOCK_PATTERNS }, (d, cb) => cb({ cancel: !adsAllowedFor(d.frame) }));
   ses.webRequest.onBeforeSendHeaders((d, cb) => {
     if (d.resourceType === 'subFrame') d.requestHeaders['User-Agent'] = MOBILE_UA;
     cb({ requestHeaders: d.requestHeaders });
