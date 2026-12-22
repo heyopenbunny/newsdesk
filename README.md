@@ -111,8 +111,21 @@ newsdesk start                             # first start creates ~/.local/share/
 newsdesk open                              # opens http://127.0.0.1:4600
 ```
 
-The package bundles its own Node.js and Electron runtimes. The first fetch and processing pass
-takes about five minutes on a laptop CPU; the feed fills in as it goes.
+The package bundles its own Node.js and Electron runtimes; apt installs everything else
+(PostgreSQL with pgvector and a few desktop libraries) — no database setup, Newsdesk creates its
+own private one on first start. Or just open **Newsdesk** from the app menu: the popup starts the
+server if it isn't running.
+
+Good to know:
+
+- **Install with `apt`** (or by opening the file in the Software app), not `dpkg -i` — `dpkg` does
+  not fetch dependencies. If you already used it, run `sudo apt -f install`.
+- **Needs Ubuntu 24.04** (pgvector is in its standard *universe* repository). Older releases such
+  as 22.04 need the [PostgreSQL apt repository](https://wiki.postgresql.org/wiki/Apt) first.
+- **First start needs internet and about five minutes**: it downloads the ~120 MB language model
+  and fetches all feeds; the feed fills in as it goes.
+- Installing PostgreSQL also starts Ubuntu's default system-wide database service, which Newsdesk
+  doesn't use. You can turn it off with `sudo systemctl disable --now postgresql`.
 
 | Command | What it does |
 |---|---|
