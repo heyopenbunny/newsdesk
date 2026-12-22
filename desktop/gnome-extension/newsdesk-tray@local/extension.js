@@ -73,6 +73,7 @@ class NewsdeskButton extends PanelMenu.Button {
         item('Feed', 'feed');
         item('Your interests', 'interests');
         item('Reload', 'reload');
+        item('Reset position', 'resetpos');
         item('Open Newsdesk in browser', 'browser');
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         this._onTop = new PopupMenu.PopupSwitchMenuItem('Always on top', true);

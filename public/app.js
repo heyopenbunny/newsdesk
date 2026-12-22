@@ -9,6 +9,7 @@ const UNDO_MS = 4000;                 // "Hidden · Undo" window before a hide i
 const AUTO_REFRESH_AFTER_MS = 30 * 60e3;
 const REVEAL_MAX_MS = 8000;           // backstop only: normally the app reports when the page has painted
 const IN_APP = navigator.userAgent.includes('Electron');   // desktop popup: stories open in-page
+if (IN_APP) document.documentElement.classList.add('in-app');   // header becomes the window's drag bar
 
 const view = document.getElementById('view');
 const menuRoot = document.getElementById('menu-root');
@@ -880,6 +881,7 @@ function confirmReset(opener) {
 function route() {
   menuRoot.replaceChildren();
   closeStory(false);
+  document.body.classList.toggle('onboarding', !userId);
   if (!userId) return showOnboarding().catch(() => view.replaceChildren(stateView(ICON.alert, "Couldn't reach Newsdesk", 'Check that it is running, then try again.', [h('button', { class: 'btn', text: 'Try again', onclick: route })])));
   if (location.hash === '#me') return showMe().catch((e) => { if (e.status === 404) { forget(); route(); } else toast("Couldn't load your interests"); });
   showFeed();

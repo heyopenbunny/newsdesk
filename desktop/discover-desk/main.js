@@ -50,21 +50,28 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 // Bottom-right of the work area = just above the tray on a bottom panel (dash-to-panel).
-// The panel extension sends the icon's centre x, so the popup opens right above the icon.
-let anchorX = null;
+// Where the popup goes: wherever the user dragged it (remembered, kept on screen), otherwise the
+// bottom-right corner of the screen above the panel.
 function trayBounds() {
-  const wa = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
-  const w = state.width, h = Math.min(state.height, wa.height - 16);
-  const right = wa.x + wa.width - w - 8;
-  const x = anchorX == null ? right : Math.max(wa.x + 8, Math.min(right, Math.round(anchorX - w / 2)));
-  return { x, y: wa.y + wa.height - h - 8, width: w, height: h };
+  const pos = state.pos;
+  const display = pos ? screen.getDisplayNearestPoint({ x: pos.x, y: pos.y }) : screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const wa = display.workArea;
+  const w = Math.min(state.width, wa.width - 16), h = Math.min(state.height, wa.height - 16);
+  if (pos) {
+    return { x: Math.max(wa.x, Math.min(wa.x + wa.width - w, pos.x)), y: Math.max(wa.y, Math.min(wa.y + wa.height - h, pos.y)), width: w, height: h };
+  }
+  return { x: wa.x + wa.width - w - 8, y: wa.y + wa.height - h - 8, width: w, height: h };
 }
+// Our own setBounds also fires 'move'; only moves the user makes (dragging the header) are saved.
+let placingUntil = 0;
+function place() { placingUntil = Date.now() + 400; win.setBounds(trayBounds()); }
+function resetPosition() { state.pos = null; saveState(); if (win.isVisible()) place(); }
 
 let lastHide = 0;
 function show() {
   if (!win) return;
   const wasHidden = !win.isVisible();
-  win.setBounds(trayBounds());
+  place();
   win.show();
   win.setSkipTaskbar(true);
   win.focus();
@@ -91,6 +98,7 @@ let startedNewsdesk = false;
 function createWindow() {
   win = new BrowserWindow({
     ...trayBounds(), minWidth: 320, minHeight: 480,
+    maximizable: false, fullscreenable: false,   // double-clicking the drag bar mustn't maximize
     title: 'Discover', frame: false, skipTaskbar: true, show: false,
     alwaysOnTop: state.alwaysOnTop, backgroundColor: '#f6f7f9',
     icon: path.join(__dirname, 'icon.png'),
@@ -127,6 +135,21 @@ function createWindow() {
 
   win.on('close', (e) => { if (!quitting) { e.preventDefault(); hideAll(); } });
   win.on('resize', () => { const [w, h] = win.getSize(); state.width = w; state.height = h; saveState(); });
+  // The header is a drag area (public/app.css, in-app only). Remember where the user puts it.
+  let moveSave;
+  win.on('move', () => {
+    if (Date.now() < placingUntil) return;
+    clearTimeout(moveSave);
+    moveSave = setTimeout(() => {
+      const [x, y] = win.getPosition();
+      // The window manager nudges a newly shown window: a position on (or within a few px of) the
+      // default corner isn't a choice the user made, so don't pin it.
+      const saved = state.pos; state.pos = null;
+      const d = trayBounds();
+      state.pos = Math.abs(d.x - x) <= 4 && Math.abs(d.y - y) <= 4 ? null : { x, y };
+      if (JSON.stringify(saved) !== JSON.stringify(state.pos)) saveState();
+    }, 300);
+  });
   // Clicking away: close any open story (its reading time is recorded) and hide.
   win.on('blur', () => { if (state.hideOnBlur) hideAll(); });
 
@@ -342,7 +365,8 @@ function buildTray() {
       click: (m) => { state.alwaysOnTop = m.checked; win.setAlwaysOnTop(m.checked); saveState(); } },
     { label: 'Hide when focus is lost', type: 'checkbox', checked: state.hideOnBlur,
       click: (m) => { state.hideOnBlur = m.checked; saveState(); } },
-    { label: 'Phone size (412 × 880)', click: () => { state.width = 412; state.height = 880; saveState(); win.setBounds(trayBounds()); } },
+    { label: 'Phone size (412 × 880)', click: () => { state.width = 412; state.height = 880; saveState(); place(); } },
+    { label: 'Reset position (bottom-right)', click: resetPosition },
     { type: 'separator' },
     { label: 'Quit', click: () => { quitting = true; app.quit(); } },
   ]));
@@ -404,7 +428,10 @@ function startControlSocket() {
 }
 function control(cmd, arg) {
   switch (cmd) {
-    case 'toggle': anchorX = Number.isFinite(+arg) && arg !== undefined ? +arg : anchorX; toggle(); return;
+    case 'toggle': toggle(); return;          // (the icon's x is ignored: default is the right corner)
+    case 'resetpos': resetPosition(); return;
+    // Test hook (NEWSDESK_TEST=1 only): move the window the way a drag would.
+    case 'testmove': if (process.env.NEWSDESK_TEST) { const [x, y] = String(arg).split(',').map(Number); win.setPosition(x, y); } return;
     case 'show': show(); return;
     case 'hide': hideAll(); return;
     case 'feed': win.loadURL(HOME); show(); return;
@@ -414,7 +441,7 @@ function control(cmd, arg) {
     case 'quit': quitting = true; app.quit(); return;
     case 'ontop': state.alwaysOnTop = arg === 'on'; win.setAlwaysOnTop(state.alwaysOnTop); saveState(); return;
     case 'hideonblur': state.hideOnBlur = arg === 'on'; saveState(); return;
-    case 'state': return { alwaysOnTop: state.alwaysOnTop, hideOnBlur: state.hideOnBlur, visible: win.isVisible() };
+    case 'state': return { alwaysOnTop: state.alwaysOnTop, hideOnBlur: state.hideOnBlur, visible: win.isVisible(), bounds: win.getBounds(), workArea: screen.getDisplayMatching(win.getBounds()).workArea, savedPos: state.pos || null };
     case 'hello': if (tray) { tray.destroy(); tray = null; } return { ok: true };
     default: return { error: 'unknown command' };
   }
