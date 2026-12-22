@@ -53,7 +53,7 @@ app.get('/api/users/:id', async (req, reply) => {
     notify: { enabled: u.notify_enabled, slots: SLOTS, ...(await readiness(u.id)) },
     profile: {
       events: p.eventCount,
-      topTopics: top(p.topicAff, 8).map((t) => ({ ...t, label: TOPICS.find((x) => x.id === t.key)?.label || t.key })),
+      topTopics: top(p.topicAff, TOPICS.length).map((t) => ({ ...t, label: TOPICS.find((x) => x.id === t.key)?.label || t.key })),
       topSources: top(p.sourceAff, 8),
       hiddenTopics: p.hiddenTopics, hiddenSources: p.hiddenSources,
     },

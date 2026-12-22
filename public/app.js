@@ -791,10 +791,8 @@ async function showMe() {
       h('button', { class: 'icon-btn', 'aria-label': 'Back to feed', title: 'Back to feed', onclick: () => { location.hash = ''; } }, svg(ICON.back, 22)),
       h('h1', { text: 'Your interests' })),
     h('p', { text: `Learned from ${me.profile.events} interactions. Recent reading counts most; older interests fade over about a week.` }),
-    h('h2', {}, 'Topics you follow ', h('span', { class: 'sub', text: '· tap to add or remove' })),
-    h('div', { class: 'tiles' }, topics.map((t) => topicTile(t, myTopics, saveTopics))),
-
-    h('h2', { text: 'What you read most' }), ...rows(me.profile.topTopics, (t) => t.label),
+    h('h2', {}, 'Topics ', h('span', { class: 'sub', text: '· tick to follow · bars show what you read' })),
+    topicList(topics, me.profile.topTopics, myTopics, saveTopics),
     h('h2', { text: 'Sources you read' }), ...rows(me.profile.topSources, (t) => t.key),
     hidden.length ? h('div', {},
       h('h2', { text: 'Hidden' }), h('p', { class: 'note', text: hidden.join(', ') }),
@@ -827,6 +825,32 @@ async function showMe() {
     h('div', { class: 'btn-row', style: 'margin-top:28px' },
       h('button', { class: 'btn danger', text: 'Reset my history', onclick: (e) => confirmReset(e.currentTarget) })),
   ));
+}
+
+// One list for topics: how much you read each (bar + score, learned) and whether you follow it
+// (tick; tap the row). Most-read first, then followed, then the rest.
+function topicList(topics, learned, followed, onChange) {
+  const score = Object.fromEntries(learned.map((t) => [t.key, t.score]));
+  const max = Math.max(1, ...learned.map((t) => Math.max(t.score, 0)));
+  const order = [...topics].sort((a, b) => ((score[b.id] || 0) - (score[a.id] || 0))
+    || (followed.has(b.id) - followed.has(a.id)) || a.label.localeCompare(b.label));
+  return h('div', { class: 'topic-list' }, order.map((t) => {
+    const s = score[t.id] || 0;
+    const row = h('button', { class: 'topic-row', 'aria-pressed': String(followed.has(t.id)), title: followed.has(t.id) ? 'Following — tap to unfollow' : 'Tap to follow' },
+      h('span', { class: 'emoji', 'aria-hidden': 'true', text: TOPIC_ICON[t.id] || '📰' }),
+      h('span', { class: 'names' },
+        h('span', { class: 'en' }, t.label, h('span', { class: 'hi', lang: 'hi', text: ` · ${t.hi}` })),
+        s > 0 ? h('span', { class: 'bar-meter', style: `width:${Math.max(4, (s / max) * 100)}%` }) : null),
+      h('span', { class: 'score', text: s > 0 ? String(s) : '' }),
+      h('span', { class: 'tick' }, svg(CHECK, 14)));
+    row.onclick = () => {
+      followed.has(t.id) ? followed.delete(t.id) : followed.add(t.id);
+      row.setAttribute('aria-pressed', String(followed.has(t.id)));
+      row.title = followed.has(t.id) ? 'Following — tap to unfollow' : 'Tap to follow';
+      onChange?.();
+    };
+    return row;
+  }));
 }
 
 // Reset is permanent, so it asks first (an in-page sheet, not a browser dialog).
