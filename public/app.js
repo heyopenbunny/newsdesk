@@ -58,6 +58,11 @@ const ICON = {
   sun: `<circle ${STROKE} cx="12" cy="12" r="4"/><path ${STROKE} d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>`,
   moon: `<path ${STROKE} d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>`,
   bell: `<path ${STROKE} d="M6 16V11a6 6 0 1 1 12 0v5l2 2H4zM10 21h4"/>`,
+  link: `<path ${STROKE} d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>`,
+  chat: `<path ${STROKE} d="M4 20l1.4-4A8 8 0 1 1 8 18.6z"/>`,
+  send: `<path ${STROKE} d="M21 3L3 10.5l7 2.5 2.5 7z"/><path ${STROKE} d="M21 3l-11 10"/>`,
+  xmark: `<path ${STROKE} d="M4 4l16 16M20 4L4 20"/>`,
+  mail: `<rect ${STROKE} x="3" y="5" width="18" height="14" rx="2"/><path ${STROKE} d="M3 7l9 6 9-6"/>`,
   bellOff: `<path ${STROKE} d="M3 3l18 18M8.7 5.3A6 6 0 0 1 18 11v4M6 11v5l-2 2h14M10 21h4"/>`,
 };
 const safeUrl = (u) => (/^https?:\/\//i.test(u || '') ? u : null);
@@ -191,6 +196,7 @@ function openStory(item, { fromNotification = false } = {}) {
     h('div', { class: 'reader-bar' },
       btn(ICON.back, 'Back', () => { if (navs > 0) { navs -= 2; history.back(); } else closeStory(true); }),
       h('div', { class: 'txt' }, h('div', { class: 't', lang: item.lang, text: item.title }), h('div', { class: 'host', text: `${item.publisher} · ${hostOf(url)}` })),
+      btn(ICON.share, 'Share', (e) => shareStory(item, e.currentTarget)),
       btn(ICON.external, 'Open in browser', () => window.open(url, '_blank', 'noopener')),
       btn(ICON.close, 'Back to feed (Esc)', () => closeStory(true)),
       progress,
@@ -276,6 +282,51 @@ function hideCard(cardEl, label, commit) {
   }, UNDO_MS);
 }
 
+// ───────── share ─────────
+// Phones with a system share menu get it; the desktop popup (no share menu on Linux) gets a sheet
+// with the usual targets, each opened in the system browser / mail app.
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch {}
+  const ta = h('textarea', { style: 'position:fixed;opacity:0' }); ta.value = text; document.body.append(ta); ta.select();
+  const ok = document.execCommand('copy'); ta.remove(); return ok;
+}
+async function shareStory(item, opener) {
+  const url = safeUrl(item.url);
+  if (!url) return;
+  track('share', item.id);
+  flush();
+  if (!IN_APP && navigator.share) { try { await navigator.share({ title: item.title, url }); } catch {} return; }
+  const text = item.title ? `${item.title} ${url}` : url;
+  const q = encodeURIComponent;
+  const targets = [
+    [ICON.link, 'Copy link', async () => toast((await copyText(url)) ? 'Link copied' : "Couldn't copy the link")],
+    [ICON.chat, 'WhatsApp', () => window.open(`https://wa.me/?text=${q(text)}`, '_blank', 'noopener')],
+    [ICON.send, 'Telegram', () => window.open(`https://t.me/share/url?url=${q(url)}&text=${q(item.title || '')}`, '_blank', 'noopener')],
+    [ICON.xmark, 'X', () => window.open(`https://x.com/intent/post?url=${q(url)}&text=${q(item.title || '')}`, '_blank', 'noopener')],
+    [ICON.mail, 'Email', () => window.open(`mailto:?subject=${q(item.title || 'Story')}&body=${q(url)}`, '_blank')],
+  ];
+  const close = () => { menuRoot.replaceChildren(); sheetClosed(); if (opener?.isConnected) opener.focus({ preventScroll: true }); };
+  const sheet = h('div', { class: 'sheet', role: 'menu', 'aria-label': 'Share story' },
+    h('div', { class: 'why', lang: item.lang, text: item.title || url }),
+    targets.map(([icon, label, run]) => h('button', { role: 'menuitem', onclick: () => { menuRoot.replaceChildren(); sheetClosed(); run(); } }, svg(icon), h('span', { text: label }))));
+  sheet.addEventListener('keydown', (e) => {
+    const items = [...sheet.querySelectorAll('[role="menuitem"]')];
+    const i = items.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown') { items[(i + 1) % items.length].focus(); e.preventDefault(); }
+    else if (e.key === 'ArrowUp') { items[(i - 1 + items.length) % items.length].focus(); e.preventDefault(); }
+    else if (e.key === 'Tab') e.preventDefault();
+  });
+  toastRoot.replaceChildren();
+  menuRoot.replaceChildren(h('div', { class: 'sheet-backdrop', onclick: close }), sheet);
+  menuRoot.close = close;
+  sheetOpened();
+  sheet.querySelector('[role="menuitem"]').focus();
+}
+// While a sheet is open over a story shown by the desktop app's top-level view, the title tells
+// the app to step that view aside (it sits above this page).
+function sheetOpened() { if (reader?.native) document.title = 'Newsdesk — reading · menu'; }
+function sheetClosed() { if (reader?.native) document.title = 'Newsdesk — reading'; }
+
 // ───────── overflow menu ─────────
 function openMenu(item, cardEl, opener) {
   const close = () => { menuRoot.replaceChildren(); if (opener.isConnected) opener.focus({ preventScroll: true }); };
@@ -284,10 +335,7 @@ function openMenu(item, cardEl, opener) {
   const sheet = h('div', { class: 'sheet', role: 'menu', 'aria-label': 'Story options' },
     h('div', { class: 'why' }, item.reason ? `Why you're seeing this: ${item.reason}` : item.publisher),
     mi(ICON.bookmark, 'Save', () => { track('save', item.id); toast('Saved'); }),
-    mi(ICON.share, 'Share', async () => {
-      track('share', item.id);
-      try { if (navigator.share) await navigator.share({ title: item.title, url: item.url }); else { await navigator.clipboard.writeText(item.url); toast('Link copied'); } } catch {}
-    }),
+    mi(ICON.share, 'Share', () => shareStory(item, opener)),
     h('hr'),
     mi(ICON.thumbDown, 'Not interested in this story', () => hideCard(cardEl, 'Fewer stories like this', () => track('dislike', item.id))),
     mi(ICON.tagOff, `Don't show ${item.topicLabel}`, () => hideCard(cardEl, `${item.topicLabel} hidden`, () => track('hide_topic', item.id, null, { topic: item.topics[0] }))),
@@ -330,12 +378,14 @@ function hoverIntent(e) {
   const target = e.currentTarget;
   hoverTimer = setTimeout(() => warmUp({ currentTarget: target }), 120);
 }
-// Many feeds send the headline again as the summary; show a summary only if it adds something.
-const norm = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+// Many feeds send the headline again as the summary (verbatim or lightly reworded); show a summary
+// only if it adds at least 6 words the headline doesn't already have.
+const wordsOf = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ').trim().split(' ').filter(Boolean);
 function usefulSummary(item) {
-  const s = norm(item.summary), t = norm(item.title);
-  if (s.length < 30 || !t) return false;
-  return !(s === t || s.startsWith(t) || t.startsWith(s));
+  const sw = wordsOf(item.summary);
+  if (sw.length < 6) return false;
+  const tw = new Set(wordsOf(item.title));
+  return sw.filter((w) => !tw.has(w)).length >= 6;
 }
 function card(item, lead) {
   const url = safeUrl(item.url);
@@ -640,11 +690,13 @@ function languageGrid(languages, selected, onChange) {
     return b;
   }));
 }
-// First-run default: languages from the browser's settings that we have feeds for; else English + Hindi.
+// First-run default: English plus the browser's other languages we have feeds for; else English + Hindi.
 function defaultLangs(languages) {
   const have = new Set(languages.map((l) => l.id));
   const fromBrowser = (navigator.languages || []).map((x) => x.slice(0, 2).toLowerCase()).filter((x) => have.has(x));
-  return new Set(fromBrowser.length ? [...new Set(['en', ...fromBrowser])] : ['en', 'hi'].filter((x) => have.has(x)));
+  // An English-only browser still starts with Hindi too (the app is built for Indian readers first).
+  const extra = fromBrowser.filter((x) => x !== 'en');
+  return new Set((extra.length ? ['en', ...extra] : ['en', 'hi']).filter((x) => have.has(x)));
 }
 
 async function showOnboarding() {

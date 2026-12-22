@@ -106,7 +106,7 @@ export function parseFeed(xml) {
       guid: txt(it.guid) || txt(it.id) || link,
       title: stripHtml(txt(it.title)),
       link: (link || '').trim(),
-      summary: stripHtml(txt(it.description) || txt(it.summary) || html).slice(0, 600),
+      summary: cleanSummary(stripHtml(txt(it.description) || txt(it.summary) || html)).slice(0, 600),
       publishedAt: parseDate(it.pubDate ?? it.published ?? it.updated ?? it['dc:date']),
       image: firstImage(it, html),
       author: stripHtml(txt(it['dc:creator']) || txt(it.author?.name ?? it.author)),
@@ -114,6 +114,17 @@ export function parseFeed(xml) {
     };
   }).filter((i) => i.title && /^https?:\/\//.test(i.link));
   return { kind, title: stripHtml(title), items };
+}
+
+// Feed boilerplate that isn't part of the story: "Read More: <url>", WordPress's "The post X
+// appeared first on Y.", "Continue reading…", bare links.
+export function cleanSummary(s) {
+  return String(s || '')
+    .replace(/\s*(read more|continue reading|read full story|click here)\b[\s:.…-]*(https?:\/\/\S+)?\s*$/i, '')
+    .replace(/\s*the post .{3,200}? appeared first on .{2,120}?\.?\s*$/i, '')
+    .replace(/\s*https?:\/\/\S+/g, '')
+    .replace(/\s*(\[…\]|\[\.\.\.\]|…)\s*$/, '…')
+    .trim();
 }
 
 // <link rel="alternate" type="application/rss+xml|atom+xml" href="..."> on a publisher homepage.

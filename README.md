@@ -26,14 +26,19 @@
   <a href="#contributing">Contributing</a>
 </p>
 
-<p align="center">
-  <img src="assets/screenshots/onboarding.png" width="250" alt="Choosing languages and topics on first run">
-  &nbsp;
-  <img src="assets/screenshots/feed.png" width="250" alt="The Days feed with a Hindi cricket story and its reason">
-  &nbsp;
-  <img src="assets/screenshots/interests.png" width="250" alt="Your interests page with learned topics and notification settings">
-</p>
-<p align="center"><sub>First run · the feed, with the reason for each card · what it has learned about you. Publisher photos are replaced by colour blocks in these screenshots.</sub></p>
+<table>
+  <tr>
+    <td align="center" width="33%"><img src="assets/screenshots/onboarding.png" alt="First run: languages and topics"><br><sub><b>First run</b> — 16 languages, topic tiles</sub></td>
+    <td align="center" width="33%"><img src="assets/screenshots/feed.png" alt="The Days feed"><br><sub><b>Your feed</b> — lead story, compact cards, why each is there</sub></td>
+    <td align="center" width="33%"><img src="assets/screenshots/feed-dark.png" alt="The feed in dark theme"><br><sub><b>Dark theme</b> — or match your system</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="assets/screenshots/reader.png" alt="Story reader with instant preview"><br><sub><b>Reader</b> — instant preview, then the full story</sub></td>
+    <td align="center"><img src="assets/screenshots/share.png" alt="Share sheet"><br><sub><b>Share</b> — copy link, WhatsApp, Telegram, X, email</sub></td>
+    <td align="center"><img src="assets/screenshots/interests.png" alt="Languages, notifications and theme settings"><br><sub><b>Settings</b> — languages, notifications, theme</sub></td>
+  </tr>
+</table>
+<p align="center"><sub>Publisher photos are replaced by colour blocks in these screenshots.</sub></p>
 
 ---
 
@@ -72,7 +77,7 @@ doesn't repeat itself across languages.
 - **Doesn't repeat itself** — stories you've read, and rewordings of them, are pushed down.
 - **Learns its own ranking** — a model retrained daily on what people genuinely read takes over
   from the hand-tuned weights only when it measurably beats them.
-- **Your interests page** — see what it learned, unhide things, or reset everything.
+- **Your interests page** — see what it learned, change languages, unhide things, or reset everything.
 
 **Notifications — only when it's sure**
 - At most **4 a day** (08:00, 12:30, 17:30, 20:30 your time), and only for a fresh story that
@@ -81,9 +86,14 @@ doesn't repeat itself across languages.
 - Delivered by the desktop app and by Web Push in the browser.
 
 **Everywhere you are**
-- **Web app** — phone-first, works on desktop.
+- **Web app** — phone-first, works on desktop; light, dark or system theme.
+- **Refresh** in the header keeps your place until the new stories are in, then tells you how many
+  are new.
+- **Share** any story: copy link, WhatsApp, Telegram, X or email.
 - **Desktop popup** — a phone-sized window that opens above your panel, with stories in a
-  built-in reader.
+  built-in reader: instant preview, ads and trackers blocked (except on sites that wall off ad
+  blockers, which are allowed and remembered), and a normal-page fallback for sites that refuse
+  to be embedded.
 - **GNOME panel icon** — left-click opens the popup, right-click shows the menu.
 - **Google sign-in** (optional) to keep your feed across devices.
 

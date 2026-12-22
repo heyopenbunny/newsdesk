@@ -100,7 +100,14 @@ function createWindow() {
   allowFraming(win.webContents.session);
   watchStoryFrames();
   // The page's title says whether a story is open; when it isn't, drop any top-level story view.
-  win.webContents.on('page-title-updated', (_e, title) => { if (!/reading/.test(title)) closeTopLevel(); });
+  // "· menu" while a sheet is open: step the top-level story view aside so the sheet is visible.
+  win.webContents.on('page-title-updated', (_e, title) => {
+    if (!/reading/.test(title)) return closeTopLevel();
+    if (!storyView) return;
+    const attached = win.contentView.children.includes(storyView);
+    if (/menu/.test(title) && attached) win.contentView.removeChildView(storyView);
+    else if (!/menu/.test(title) && !attached && storyView.__shown) { win.contentView.addChildView(storyView); layoutStoryView(); }
+  });
   win.on('resize', layoutStoryView);
   win.loadURL(HOME);
   if (!process.argv.includes('--hidden')) win.once('ready-to-show', show);
@@ -137,7 +144,7 @@ function createWindow() {
     if (isNewsdesk(url)) {
       if (new URL(url).pathname.startsWith('/login')) shell.openExternal(url);
       else win.loadURL(url);
-    } else if (/^https?:\/\//.test(url)) shell.openExternal(url);
+    } else if (/^(https?:\/\/|mailto:)/.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e, url) => {
@@ -273,6 +280,7 @@ function openTopLevel(url) {
   const show = () => {
     if (shown || storyView !== view) return;
     shown = true;
+    view.__shown = true;
     win.contentView.addChildView(view);
     layoutStoryView();
     page('nd:story-native', { url });

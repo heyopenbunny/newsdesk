@@ -159,9 +159,9 @@ main { max-width: 640px; margin: 0 auto; padding: 0 12px calc(env(safe-area-inse
 .end { text-align: center; color: var(--faint); font-size: 13px; padding: 22px 0; }
 
 /* ───────── menu sheet ───────── */
-.sheet-backdrop { position: fixed; inset: 0; background: var(--backdrop); z-index: 40; animation: fade .15s ease-out; }
+.sheet-backdrop { position: fixed; inset: 0; background: var(--backdrop); z-index: 55; animation: fade .15s ease-out; }
 .sheet {
-  position: fixed; left: 50%; bottom: 0; transform: translateX(-50%); z-index: 41;
+  position: fixed; left: 50%; bottom: 0; transform: translateX(-50%); z-index: 56;
   width: min(640px, 100%); background: var(--surface); border-radius: 18px 18px 0 0;
   padding: 8px 0 calc(env(safe-area-inset-bottom, 0px) + 8px); box-shadow: var(--shadow-up);
   animation: rise .18s ease-out;
