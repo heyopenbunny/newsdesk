@@ -91,6 +91,10 @@ cp -r desktop/gnome-extension/newsdesk-tray@local "$STAGE/usr/share/gnome-shell/
 sed -i "s#GLib.build_filenamev(\[GLib.get_home_dir(), '.local', 'bin', 'discover-desk'\])#'/usr/bin/discover-desk'#" \
   "$STAGE/usr/share/gnome-shell/extensions/newsdesk-tray@local/extension.js"
 
+# Normalise permissions (the build machine's umask must not leak into the package).
+chmod -R u=rwX,go=rX "$STAGE/opt" "$STAGE/usr"
+chmod 4755 "$OPT/desktop/electron/chrome-sandbox"
+
 echo "▸ control files"
 mkdir -p "$STAGE/DEBIAN" "$STAGE/usr/share/doc/newsdesk"
 cp LICENSE "$STAGE/usr/share/doc/newsdesk/copyright"
