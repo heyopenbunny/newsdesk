@@ -1,0 +1,152 @@
+// Ingestion worker: feeds.json → fetch → articles → embeddings/topics/story clusters.
+//   node src/ingest.mjs          loop every 10 min
+//   node src/ingest.mjs --once   single pass
+import fs from 'node:fs';
+import pLimit from 'p-limit';
+import { q, migrate, toSql, pool } from './db.mjs';
+import { fetchText, parseFeed } from './feed-parse.mjs';
+import { embed } from './embed.mjs';
+import { topicsFor } from './topics.mjs';
+import { MODEL_FILE } from './ranker-model.mjs';
+import { train } from '../scripts/train-ranker.mjs';
+
+const INTERVAL_MS = 10 * 60e3;
+const MAX_AGE_DAYS = 7;          // ignore older items in a feed
+const KEEP_DAYS = 14;            // prune after
+const SAME_STORY_SIM = Number(process.env.SAME_STORY_SIM || 0.92); // cosine sim → same cluster
+const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
+
+// Strip tracking params and fragments so the same story URL dedupes.
+function canonical(u) {
+  try {
+    const url = new URL(u);
+    url.hash = '';
+    for (const k of [...url.searchParams.keys()]) if (/^(utm_|fbclid|gclid|ref$|cmp$|ncid$|ito$|at_)/i.test(k)) url.searchParams.delete(k);
+    return url.href;
+  } catch { return u; }
+}
+
+export async function syncFeeds() {
+  const feeds = JSON.parse(fs.readFileSync(new URL('../feeds/feeds.json', import.meta.url), 'utf8'));
+  for (const f of feeds) {
+    await q(`INSERT INTO feeds (url, publisher, lang, country, category, active)
+             VALUES ($1,$2,$3,$4,$5,true)
+             ON CONFLICT (url) DO UPDATE SET publisher=$2, lang=$3, country=$4, category=$5, active=true`,
+      [f.url, f.publisher, f.lang, f.country, f.category]);
+  }
+  await q(`UPDATE feeds SET active=false WHERE NOT (url = ANY($1))`, [feeds.map((f) => f.url)]);
+  return feeds.length;
+}
+
+async function fetchFeed(feed) {
+  try {
+    const res = await fetchText(feed.url, { etag: feed.etag, lastModified: feed.last_modified });
+    if (res.status === 304) {
+      await q(`UPDATE feeds SET last_fetched_at=now(), last_ok_at=now(), error_count=0 WHERE id=$1`, [feed.id]);
+      return 0;
+    }
+    const { items } = parseFeed(res.text);
+    const cutoff = Date.now() - MAX_AGE_DAYS * 86400e3;
+    let added = 0;
+    // Per-article language from the script: several Indian feeds mix Hindi and English items.
+    const langOf = (t) => ((t.match(/[\u0900-\u097F]/g) || []).length > (t.match(/[A-Za-z]/g) || []).length ? 'hi' : 'en');
+    for (const it of items) {
+      const published = it.publishedAt && it.publishedAt.getTime() > cutoff ? it.publishedAt : it.publishedAt ? null : new Date();
+      if (!published) continue;
+      const r = await q(
+        `INSERT INTO articles (feed_id, url, title, summary, image, author, tags, lang, publisher, category, published_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT (url) DO NOTHING`,
+        [feed.id, canonical(it.link), it.title.slice(0, 400), it.summary || null, it.image || null,
+          it.author?.slice(0, 200) || null, it.tags, langOf(it.title), feed.publisher, feed.category, published]);
+      added += r.rowCount;
+    }
+    await q(`UPDATE feeds SET etag=$2, last_modified=$3, last_fetched_at=now(), last_ok_at=now(), error_count=0, last_error=NULL WHERE id=$1`,
+      [feed.id, res.etag || null, res.lastModified || null]);
+    return added;
+  } catch (e) {
+    await q(`UPDATE feeds SET last_fetched_at=now(), error_count=error_count+1, last_error=$2 WHERE id=$1`, [feed.id, e.message.slice(0, 300)]);
+    return 0;
+  }
+}
+
+export async function fetchAll() {
+  const { rows: feeds } = await q(`SELECT * FROM feeds WHERE active ORDER BY last_fetched_at NULLS FIRST`);
+  const limit = pLimit(12);
+  const counts = await Promise.all(feeds.map((f) => limit(() => fetchFeed(f))));
+  return { feeds: feeds.length, added: counts.reduce((a, b) => a + b, 0), failed: (await q(`SELECT count(*)::int n FROM feeds WHERE active AND error_count>0`)).rows[0].n };
+}
+
+// Embed new articles, label topics, and attach each to an existing story cluster when a
+// near-identical article (any outlet, any language) from the last 3 days exists.
+export async function embedPending(batch = 32) {
+  let total = 0;
+  for (;;) {
+    const { rows } = await q(`SELECT id, title, summary FROM articles WHERE embedding IS NULL ORDER BY published_at DESC LIMIT $1`, [batch]);
+    if (!rows.length) break;
+    const vecs = await embed(rows.map((r) => `${r.title}. ${(r.summary || '').slice(0, 300)}`));
+    for (let i = 0; i < rows.length; i++) {
+      const v = vecs[i];
+      const topics = await topicsFor(v);
+      const near = await q(
+        `SELECT id, cluster_id, 1 - (embedding <=> $1) AS sim FROM articles
+         WHERE embedding IS NOT NULL AND published_at > now() - interval '3 days' AND id <> $2
+         ORDER BY embedding <=> $1 LIMIT 1`, [toSql(v), rows[i].id]);
+      const hit = near.rows[0] && near.rows[0].sim >= SAME_STORY_SIM ? near.rows[0] : null;
+      await q(`UPDATE articles SET embedding=$2, topics=$3, cluster_id=$4 WHERE id=$1`,
+        [rows[i].id, toSql(v), topics, hit ? hit.cluster_id ?? hit.id : rows[i].id]);
+    }
+    total += rows.length;
+    if (total % 320 === 0) log(`  embedded ${total}`);
+  }
+  return total;
+}
+
+// Popularity = how many outlets cover the story (log) + how much users engaged with it (log).
+export async function refreshPopularity() {
+  await q(`
+    WITH cov AS (
+      SELECT cluster_id, count(DISTINCT publisher) AS outlets FROM articles
+      WHERE published_at > now() - interval '3 days' GROUP BY cluster_id),
+    eng AS (
+      SELECT a.cluster_id, sum(CASE e.type WHEN 'click' THEN 1 WHEN 'like' THEN 2 WHEN 'share' THEN 2 WHEN 'save' THEN 1.5 ELSE 0 END) AS score
+      FROM events e JOIN articles a ON a.id = e.article_id
+      WHERE e.created_at > now() - interval '2 days' GROUP BY a.cluster_id)
+    UPDATE articles a SET popularity = ln(1 + cov.outlets) + 0.5 * ln(1 + coalesce(eng.score, 0))
+    FROM cov LEFT JOIN eng ON eng.cluster_id = cov.cluster_id
+    WHERE a.cluster_id = cov.cluster_id AND a.published_at > now() - interval '3 days'`);
+}
+
+export async function prune() {
+  const r = await q(`DELETE FROM articles WHERE published_at < now() - ($1 || ' days')::interval`, [KEEP_DAYS]);
+  return r.rowCount;
+}
+
+export async function cycle() {
+  const t = Date.now();
+  const f = await fetchAll();
+  log(`fetched ${f.feeds} feeds, +${f.added} articles, ${f.failed} feeds failing`);
+  const e = await embedPending();
+  await refreshPopularity();
+  const p = await prune();
+  log(`embedded ${e}, pruned ${p}, cycle ${((Date.now() - t) / 1000).toFixed(0)}s`);
+  // Retrain the learned ranker once a day (it only takes over if it beats the hand-tuned score).
+  let trainedAt = 0;
+  try { trainedAt = Date.parse(JSON.parse(fs.readFileSync(MODEL_FILE, 'utf8')).trainedAt) || 0; } catch {}
+  if (Date.now() - trainedAt > 24 * 36e5) {
+    try { await train({ log: (m) => log('ranker:', m) }); } catch (err) { log('ranker training failed', err.message); }
+  }
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  await migrate();
+  log(`feeds synced: ${await syncFeeds()}`);
+  if (process.argv.includes('--once')) {
+    await cycle();
+    await pool.end();
+  } else {
+    for (;;) {
+      try { await cycle(); } catch (e) { log('cycle failed', e); }
+      await new Promise((r) => setTimeout(r, INTERVAL_MS));
+    }
+  }
+}

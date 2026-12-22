@@ -1,0 +1,130 @@
+// Fetch + parse RSS 2.0, Atom and RSS 1.0 (RDF) into one item shape. Shared by the feed
+// validator and the ingestion worker.
+import { XMLParser } from 'fast-xml-parser';
+
+const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 NewsdeskBot/0.1';
+
+export async function fetchText(url, { timeoutMs = 15000, etag, lastModified } = {}) {
+  const headers = { 'User-Agent': UA, Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, text/html;q=0.8, */*;q=0.5' };
+  if (etag) headers['If-None-Match'] = etag;
+  if (lastModified) headers['If-Modified-Since'] = lastModified;
+  const res = await fetch(url, { headers, redirect: 'follow', signal: AbortSignal.timeout(timeoutMs) });
+  if (res.status === 304) return { status: 304, url: res.url, text: '' };
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  // Most feeds are UTF-8; honour an explicit legacy charset if one is declared.
+  const ct = res.headers.get('content-type') || '';
+  const declared = (ct.match(/charset=([\w-]+)/i) || buf.subarray(0, 200).toString('latin1').match(/encoding=["']([\w-]+)/i) || [])[1];
+  let text;
+  try { text = new TextDecoder(declared && !/utf-?8/i.test(declared) ? declared : 'utf-8').decode(buf); }
+  catch { text = buf.toString('utf8'); }
+  return { status: res.status, url: res.url, text, etag: res.headers.get('etag'), lastModified: res.headers.get('last-modified') };
+}
+
+const parser = new XMLParser({
+  ignoreAttributes: false,
+  attributeNamePrefix: '@_',
+  removeNSPrefix: false,
+  textNodeName: '#text',
+  cdataPropName: false,
+  processEntities: true,
+  htmlEntities: true,
+  isArray: (name) => ['item', 'entry', 'link', 'category', 'media:content', 'media:thumbnail', 'enclosure'].includes(name),
+});
+
+const arr = (v) => (v === undefined || v === null ? [] : Array.isArray(v) ? v : [v]);
+const txt = (v) => {
+  if (v === undefined || v === null) return '';
+  if (typeof v === 'object') return String(v['#text'] ?? '');
+  return String(v);
+};
+
+const ENTITY = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" };
+export function stripHtml(s) {
+  return String(s || '')
+    .replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&(#?\w+);/g, (m, e) => ENTITY[e] ?? (e[0] === '#' ? String.fromCodePoint(e[1] === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)) : m))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseDate(v) {
+  const s = txt(v).trim();
+  if (!s) return null;
+  const d = new Date(s);
+  if (!isNaN(d)) return d > new Date(Date.now() + 36e5) ? null : d; // drop future-dated junk
+  // Some Indian feeds use "21 Dec 2026 10:05 PM IST"-style strings.
+  const m = s.replace(/\bIST\b/, '+0530');
+  const d2 = new Date(m);
+  return isNaN(d2) ? null : d2;
+}
+
+function firstImage(it, html) {
+  for (const m of arr(it['media:content'])) {
+    const u = m?.['@_url'];
+    if (u && (!m['@_medium'] || m['@_medium'] === 'image') && !/\.(mp4|mp3|m3u8)(\?|$)/i.test(u)) return u;
+  }
+  for (const m of arr(it['media:thumbnail'])) if (m?.['@_url']) return m['@_url'];
+  const group = it['media:group'];
+  if (group) for (const m of arr(group['media:content'])) if (m?.['@_url'] && /image/.test(m['@_type'] || m['@_medium'] || 'image')) return m['@_url'];
+  for (const e of arr(it.enclosure)) if (e?.['@_url'] && /^image\//.test(e['@_type'] || '')) return e['@_url'];
+  if (it.image) return txt(it.image.url ?? it.image) || null;
+  const m = /<img[^>]+src=["']([^"']+)["']/i.exec(html || '');
+  return m ? m[1] : null;
+}
+
+function atomLink(links) {
+  const ls = arr(links);
+  const alt = ls.find((l) => typeof l === 'object' && (!l['@_rel'] || l['@_rel'] === 'alternate')) || ls[0];
+  return typeof alt === 'object' ? alt?.['@_href'] : txt(alt);
+}
+
+export function parseFeed(xml) {
+  if (!/<(rss|feed|rdf:RDF)[\s>]/i.test(xml.slice(0, 3000))) throw new Error('not a feed');
+  const doc = parser.parse(xml);
+  let title = '', raw = [], kind;
+  if (doc.rss) {
+    kind = 'rss';
+    const ch = doc.rss.channel || {};
+    title = txt(ch.title);
+    raw = arr(ch.item);
+  } else if (doc.feed) {
+    kind = 'atom';
+    title = txt(doc.feed.title);
+    raw = arr(doc.feed.entry);
+  } else if (doc['rdf:RDF']) {
+    kind = 'rdf';
+    title = txt(doc['rdf:RDF'].channel?.title);
+    raw = arr(doc['rdf:RDF'].item);
+  } else throw new Error('unknown feed format');
+
+  const items = raw.map((it) => {
+    const html = txt(it['content:encoded']) || txt(it.content) || txt(it.description) || txt(it.summary);
+    const link = kind === 'atom' ? atomLink(it.link) : txt(arr(it.link)[0]) || txt(it.guid);
+    return {
+      guid: txt(it.guid) || txt(it.id) || link,
+      title: stripHtml(txt(it.title)),
+      link: (link || '').trim(),
+      summary: stripHtml(txt(it.description) || txt(it.summary) || html).slice(0, 600),
+      publishedAt: parseDate(it.pubDate ?? it.published ?? it.updated ?? it['dc:date']),
+      image: firstImage(it, html),
+      author: stripHtml(txt(it['dc:creator']) || txt(it.author?.name ?? it.author)),
+      tags: arr(it.category).map((c) => stripHtml(typeof c === 'object' ? c['@_term'] ?? c['#text'] : c)).filter(Boolean).slice(0, 10),
+    };
+  }).filter((i) => i.title && /^https?:\/\//.test(i.link));
+  return { kind, title: stripHtml(title), items };
+}
+
+// <link rel="alternate" type="application/rss+xml|atom+xml" href="..."> on a publisher homepage.
+export async function discoverFeeds(home) {
+  const { text, url } = await fetchText(home);
+  const out = [];
+  for (const m of text.matchAll(/<link\b[^>]*>/gi)) {
+    const tag = m[0];
+    if (!/rel=["']?alternate/i.test(tag) || !/type=["']?application\/(rss|atom)\+xml/i.test(tag)) continue;
+    const href = /href=["']([^"']+)["']/i.exec(tag)?.[1];
+    if (href) out.push(new URL(href.replace(/&amp;/g, '&'), url).href);
+  }
+  return [...new Set(out)];
+}

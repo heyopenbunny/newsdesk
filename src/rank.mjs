@@ -1,0 +1,211 @@
+// Feed ranking: Days layout (Today, Yesterday, ...), each day ranked for the user.
+//
+// score = interests (long-term vector) + right-now interests (session vector)
+//       + topic affinity + source affinity + followed topics
+//       + popularity (how many outlets cover the story, how much users engaged)
+//       + freshness within the day
+//       − already-seen penalty
+// New users lean on popularity and followed topics; personal signals take over as events
+// accumulate (confidence ramps to 1 by ~30 counted events).
+//
+// The ranked list is built once per feed session and paged out of memory, so infinite scroll
+// never repeats or skips a story while the ranking keeps learning in the background.
+import { q, toSql } from './db.mjs';
+import { loadProfile } from './profile.mjs';
+import { TOPICS } from './topics.mjs';
+import { learnedScore } from './ranker-model.mjs';
+
+const WINDOW_DAYS = 7;
+const PER_DAY = 150;              // best N per day, then the feed moves on to the previous day
+const EXPLORE_EVERY = 8;          // 1 slot in 8 is something outside the user's usual topics
+const SESSION_TTL_MS = 30 * 60e3;
+const sessions = new Map();       // sessionId -> { userId, items, created }
+
+const topicLabel = Object.fromEntries(TOPICS.map((t) => [t.id, t.label]));
+// Affinities relative to the user's own strongest one, square-rooted so a solid second interest
+// still counts: (-1, 1). Absolute sums grow with activity and would saturate any fixed scale.
+function relative(map) {
+  const max = Math.max(1, ...Object.values(map).map(Math.abs));
+  return (v) => Math.sign(v) * Math.sqrt(Math.abs(v) / max);
+}
+
+function minmax(rows, key) {
+  let lo = Infinity, hi = -Infinity;
+  for (const r of rows) if (r[key] != null) { lo = Math.min(lo, r[key]); hi = Math.max(hi, r[key]); }
+  const span = hi - lo || 1;
+  for (const r of rows) r[key + 'N'] = r[key] == null ? 0 : (r[key] - lo) / span;
+}
+
+// Local calendar day for the client's timezone (minutes east of UTC).
+function dayKey(date, tzMin) {
+  return new Date(date.getTime() + tzMin * 60e3).toISOString().slice(0, 10);
+}
+function dayLabel(key, todayKey) {
+  const diff = Math.round((Date.parse(todayKey) - Date.parse(key)) / 86400e3);
+  if (diff === 0) return 'Today';
+  if (diff === 1) return 'Yesterday';
+  return new Date(key + 'T00:00:00Z').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'short', timeZone: 'UTC' });
+}
+
+async function buildFeed(user, tzMin) {
+  const p = await loadProfile(user.id);
+  const conf = Math.min(1, p.eventCount / 30);
+  const params = [user.langs, p.hiddenSources, p.hiddenTopics, p.longVec ? toSql(p.longVec) : null, p.sessionVec ? toSql(p.sessionVec) : null, user.id];
+  // "Read that already": the user's recent reads (2 days, newest 25). Candidates in a read story's
+  // cluster are dropped; near-copies of a read story (same event, other wording) are pushed down.
+  const { rows: read } = await q(`
+    SELECT DISTINCT ON (a.id) a.id, a.cluster_id, a.embedding::text AS e, e.created_at FROM events e JOIN articles a ON a.id = e.article_id
+    WHERE e.user_id = $1 AND e.type IN ('click','dwell') AND e.created_at > now() - interval '2 days'
+    ORDER BY a.id, e.created_at DESC`, [user.id]);
+  const recentReads = read.sort((x, y) => y.created_at - x.created_at).slice(0, 25);
+  const readClusters = new Set(read.map((r) => String(r.cluster_id)));
+  params.push(recentReads.length ? JSON.stringify(recentReads.map((r) => r.e)) : null);
+  // Multi-interest: one centroid per top topic the user genuinely read (≥ 8 s, or liked/saved/
+  // shared) in the last 14 days, weighted by how much. A single averaged vector sits *between* two
+  // interests (cricket + AI) and matches neither; the nearest centroid matches each.
+  const { rows: cents } = await q(`
+    SELECT a.topics[1] AS topic, avg(a.embedding)::text AS v, count(*)::int AS n
+    FROM events e JOIN articles a ON a.id = e.article_id
+    WHERE e.user_id = $1 AND e.created_at > now() - interval '14 days'
+      AND ((e.type = 'dwell' AND e.value >= 8) OR e.type IN ('like','save','share'))
+    GROUP BY 1 ORDER BY n DESC LIMIT 5`, [user.id]);
+  const maxN = Math.max(1, ...cents.map((c) => c.n));
+  // Weight is only a tie-break: e5 similarities live in a narrow band, so scaling them would bury a
+  // smaller interest. How much each interest counts is the topic-affinity term's job.
+  params.push(cents.length ? JSON.stringify(cents.map((c) => ({ v: c.v, w: Math.sqrt(c.n / maxN) }))) : null);
+  const { rows } = await q(`
+    WITH reads AS MATERIALIZED (SELECT x::text::vector AS v FROM json_array_elements_text(coalesce($7::json, '[]'::json)) x),
+         cents AS MATERIALIZED (SELECT c.v::vector AS v, c.w FROM json_to_recordset(coalesce($8::json, '[]'::json)) AS c(v text, w float))
+    SELECT a.id, a.url, a.title, a.summary, a.image, a.publisher, a.lang, a.topics, a.cluster_id, a.published_at, a.popularity,
+           CASE WHEN $4::vector IS NULL THEN NULL ELSE 1 - (a.embedding <=> $4::vector) END AS sim_long,
+           CASE WHEN $5::vector IS NULL THEN NULL ELSE 1 - (a.embedding <=> $5::vector) END AS sim_sess,
+           coalesce(s.impressions, 0) AS impressions, coalesce(s.clicked, false) AS clicked,
+           (SELECT max(1 - (a.embedding <=> r.v)) FROM reads r) AS sim_read,
+           (SELECT max((1 - (a.embedding <=> c.v)) + 0.005 * c.w) FROM cents c) AS sim_multi
+    FROM articles a
+    LEFT JOIN (
+      SELECT article_id, count(*) FILTER (WHERE type = 'impression') AS impressions, bool_or(type IN ('click','dwell')) AS clicked
+      FROM events WHERE user_id = $6 GROUP BY article_id) s ON s.article_id = a.id
+    WHERE a.published_at > now() - interval '${WINDOW_DAYS} days'
+      AND a.embedding IS NOT NULL
+      AND a.lang = ANY($1)
+      AND NOT (a.publisher = ANY($2))
+      AND NOT (a.topics && $3)`, params);
+
+  const candidates = rows.filter((r) => !r.clicked && !readClusters.has(String(r.cluster_id)));
+  minmax(candidates, 'sim_long');
+  minmax(candidates, 'sim_multi');
+  const multi = cents.length > 0;
+  minmax(candidates, 'sim_sess');
+  minmax(candidates, 'popularity');
+  const followed = new Set(user.followed);
+  const now = Date.now();
+  const topicRel = relative(p.topicAff);
+  const sourceRel = relative(p.sourceAff);
+
+  for (const r of candidates) {
+    const topicAff = Math.max(...r.topics.map((t) => p.topicAff[t] || 0), 0) + Math.min(...r.topics.map((t) => p.topicAff[t] || 0), 0);
+    const parts = {
+      interest: (multi ? 0.5 * r.sim_multiN : p.longVec ? 0.45 * r.sim_longN : 0) * conf,
+      session: (p.sessionVec ? 0.25 : 0) * r.sim_sessN,
+      topic: 0.25 * topicRel(topicAff),
+      source: 0.1 * sourceRel(p.sourceAff[r.publisher] || 0),
+      follow: r.topics.some((t) => followed.has(t)) ? 0.3 * (1 - 0.5 * conf) : 0,
+      popular: (0.1 + 0.3 * (1 - conf)) * r.popularityN,
+      fresh: 0.08 * Math.pow(0.5, (now - r.published_at.getTime()) / (6 * 36e5)),
+      seen: -0.12 * Math.min(r.impressions, 4),
+      // 0 below 0.86 similarity to something just read, full −0.4 at 0.94+.
+      readAlready: -0.4 * Math.min(1, Math.max(0, ((r.sim_read ?? 0) - 0.86) / 0.08)),
+    };
+    r.score = learnedScore(parts) ?? Object.values(parts).reduce((a, b) => a + b, 0);
+    r.parts = parts;
+  }
+
+  // Group by local day, newest day first.
+  const todayKey = dayKey(new Date(), tzMin);
+  const byDay = new Map();
+  for (const r of candidates) {
+    const k = dayKey(r.published_at, tzMin);
+    if (!byDay.has(k)) byDay.set(k, []);
+    byDay.get(k).push(r);
+  }
+  const topTopics = new Set(Object.entries(p.topicAff).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([t]) => t));
+  const out = [];
+  const usedClusters = new Set();
+  for (const key of [...byDay.keys()].sort().reverse()) {
+    const pool = byDay.get(key).sort((a, b) => b.score - a.score);
+    // Coverage count per story, shown as "+N sources".
+    const outlets = new Map();
+    for (const r of pool) outlets.set(r.cluster_id, (outlets.get(r.cluster_id) || 0) + 1);
+    const picked = [];
+    const recentPubs = [], recentTopics = [];
+    // No topic takes more than 40% of a day: one dominant interest (or one huge news day) must
+    // not crowd out a user's other interests, or they never get read and so never get learned.
+    const topicCount = {};
+    const underCap = (r) => (topicCount[r.topics[0]] || 0) < Math.max(3, 0.4 * (picked.length + 1));
+    let i = 0;
+    while (picked.length < PER_DAY && pool.length) {
+      let idx, explored = false;
+      const exploring = picked.length % EXPLORE_EVERY === EXPLORE_EVERY - 1 && conf > 0.2;
+      if (exploring) {
+        // A popular story outside the user's current top topics.
+        idx = pool.findIndex((r) => !usedClusters.has(r.cluster_id) && !r.topics.some((t) => topTopics.has(t)) && r.popularityN > 0.3);
+        explored = idx >= 0;
+      }
+      if (idx === undefined || idx < 0) {
+        // Best remaining story that is not a repeat of a shown story, not the same publisher as
+        // the last 3 cards, and not a 3rd consecutive card on the same topic. Look ahead 40.
+        idx = pool.slice(0, 60).findIndex((r) => !usedClusters.has(r.cluster_id) && !recentPubs.includes(r.publisher)
+          && !(recentTopics.length >= 2 && recentTopics.every((t) => t === r.topics[0])) && underCap(r));
+        if (idx < 0) idx = pool.findIndex((r) => !usedClusters.has(r.cluster_id));
+        if (idx < 0) break;
+      }
+      const [r] = pool.splice(idx, 1);
+      usedClusters.add(r.cluster_id);
+      topicCount[r.topics[0]] = (topicCount[r.topics[0]] || 0) + 1;
+      recentPubs.push(r.publisher); if (recentPubs.length > 3) recentPubs.shift();
+      recentTopics.push(r.topics[0]); if (recentTopics.length > 2) recentTopics.shift();
+      picked.push({ ...r, explore: explored, outlets: outlets.get(r.cluster_id) || 1 });
+      if (++i > 5000) break;
+    }
+    for (const r of picked) out.push(present(r, key, dayLabel(key, todayKey), followed));
+  }
+  return out;
+}
+
+function reason(r, followed) {
+  if (r.explore) return 'Something new for you';
+  const best = Object.entries(r.parts).filter(([k]) => !['seen', 'fresh', 'readAlready'].includes(k)).sort((a, b) => b[1] - a[1])[0];
+  const topic = topicLabel[r.topics[0]] || r.topics[0];
+  const followedTopic = topicLabel[r.topics.find((t) => followed.has(t))] || topic;
+  switch (best?.[0]) {
+    case 'interest': case 'session': return `Because you read about ${topic}`;
+    case 'topic': return `You like ${topic}`;
+    case 'source': return `You often read ${r.publisher}`;
+    case 'follow': return `You follow ${followedTopic}`;
+    default: return r.outlets > 2 ? `Top story · ${r.outlets} sources` : 'Popular now';
+  }
+}
+
+function present(r, day, dayLabelText, followed) {
+  return {
+    id: String(r.id), url: r.url, title: r.title, summary: r.summary, image: r.image,
+    publisher: r.publisher, lang: r.lang, topics: r.topics, topicLabel: topicLabel[r.topics[0]] || r.topics[0],
+    publishedAt: r.published_at, day, dayLabel: dayLabelText, outlets: r.outlets, reason: reason(r, followed),
+    score: +r.score.toFixed(3),
+    // Feature snapshot the card was ranked with; the client echoes it back on impressions so the
+    // learned ranker trains on exactly what was served.
+    f: Object.fromEntries(Object.entries(r.parts).map(([k, v]) => [k, +v.toFixed(4)])),
+  };
+}
+
+export async function feedPage(user, { session, offset = 0, limit = 50, tz = 0 }) {
+  for (const [k, s] of sessions) if (Date.now() - s.created > SESSION_TTL_MS) sessions.delete(k);
+  let s = sessions.get(session);
+  if (!s || s.userId !== user.id || offset === 0) {
+    s = { userId: user.id, items: await buildFeed(user, tz), created: Date.now() };
+    sessions.set(session, s);
+  }
+  const items = s.items.slice(offset, offset + limit);
+  return { items, offset, nextOffset: offset + items.length, total: s.items.length, done: offset + items.length >= s.items.length };
+}

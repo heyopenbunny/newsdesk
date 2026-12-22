@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sign in · Newsdesk</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <main>
+    <section class="panel" style="margin-top:48px;text-align:center">
+      <h1>Sign in to Newsdesk</h1>
+      <p id="msg">Keep your feed and what it has learned on every device.</p>
+      <div id="btn" style="display:flex;justify-content:center;margin-top:24px"></div>
+    </section>
+  </main>
+  <script type="module">
+    const msg = document.getElementById('msg');
+    const params = new URLSearchParams(location.search);
+    const link = params.get('link');
+    const cfg = await fetch('/api/auth/config').then((r) => r.json());
+
+    if (!cfg.googleClientId) {
+      msg.textContent = 'Google sign-in is not set up on this server yet (no Google client ID configured).';
+    } else {
+      const s = document.createElement('script');
+      s.src = 'https://accounts.google.com/gsi/client';
+      s.onload = () => {
+        google.accounts.id.initialize({ client_id: cfg.googleClientId, callback: onCredential, ux_mode: 'popup' });
+        google.accounts.id.renderButton(document.getElementById('btn'), { theme: 'outline', size: 'large', shape: 'pill', text: 'signin_with' });
+      };
+      document.head.append(s);
+    }
+
+    async function onCredential({ credential }) {
+      msg.textContent = 'Signing in…';
+      const res = await fetch('/api/auth/google', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ credential, link, anonId: localStorage.getItem('nd.user') }),
+      });
+      const r = await res.json();
+      if (!res.ok) { msg.textContent = r.error || 'Sign-in failed.'; return; }
+      document.getElementById('btn').replaceChildren();
+      if (r.linked) {
+        // Started from the app or popup: it picks the session up by itself.
+        msg.textContent = `Signed in as ${r.email}. You can close this tab and go back to Newsdesk.`;
+      } else {
+        localStorage.setItem('nd.user', r.id);
+        localStorage.setItem('nd.token', r.token);
+        msg.textContent = `Signed in as ${r.email}.`;
+        setTimeout(() => location.replace('/'), 800);
+      }
+    }
+  </script>
+</body>
+</html>

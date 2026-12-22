@@ -1,0 +1,14 @@
+{
+  "name": "discover-desk",
+  "version": "0.1.0",
+  "description": "Newsdesk in a phone-sized desktop popup above the panel",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron ."
+  },
+  "dependencies": {
+    "electron": "45.8.2"
+  },
+  "license": "MIT"
+}

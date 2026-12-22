@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Usage: discover-desk [--toggle|--show|--hide|--hidden]
+# A second launch toggles the running popup.
+DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+exec "$DIR/node_modules/electron/dist/electron" --ozone-platform=x11 "$DIR" "$@" >/dev/null 2>&1

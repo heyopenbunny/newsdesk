@@ -1,0 +1,14 @@
+# dependencies
+node_modules/
+# runtime data: database, model cache, logs, pids, config (Google client ID), learned model
+data/
+# packaging output
+build/
+dist/
+# local env / editor
+.env
+.env.*
+*.log
+.DS_Store
+.vscode/
+.idea/

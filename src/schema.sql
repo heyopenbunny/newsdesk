@@ -1,0 +1,111 @@
+-- Newsdesk schema. Idempotent: run on every start (src/db.mjs migrate()).
+CREATE EXTENSION IF NOT EXISTS vector;
+
+-- Feeds come from feeds/feeds.json; fetch state lives here.
+CREATE TABLE IF NOT EXISTS feeds (
+  id              serial PRIMARY KEY,
+  url             text UNIQUE NOT NULL,
+  publisher       text NOT NULL,
+  lang            text NOT NULL,
+  country         text,
+  category        text,
+  active          boolean NOT NULL DEFAULT true,
+  etag            text,
+  last_modified   text,
+  last_fetched_at timestamptz,
+  last_ok_at      timestamptz,
+  error_count     int NOT NULL DEFAULT 0,
+  last_error      text
+);
+
+-- One row per story URL. Embedding = multilingual-e5-small (384-d) of title + summary, so
+-- Hindi and English coverage of the same event land near each other.
+CREATE TABLE IF NOT EXISTS articles (
+  id           bigserial PRIMARY KEY,
+  feed_id      int REFERENCES feeds(id) ON DELETE SET NULL,
+  url          text UNIQUE NOT NULL,
+  title        text NOT NULL,
+  summary      text,
+  image        text,
+  author       text,
+  tags         text[] NOT NULL DEFAULT '{}',
+  lang         text NOT NULL,
+  publisher    text NOT NULL,
+  category     text,
+  topics       text[] NOT NULL DEFAULT '{}',
+  published_at timestamptz NOT NULL,
+  fetched_at   timestamptz NOT NULL DEFAULT now(),
+  embedding    vector(384),
+  cluster_id   bigint,                 -- same story across outlets/languages
+  popularity   real NOT NULL DEFAULT 0 -- outlets covering the cluster + engagement, see ingest/profile
+);
+CREATE INDEX IF NOT EXISTS articles_published_idx ON articles (published_at DESC);
+CREATE INDEX IF NOT EXISTS articles_cluster_idx ON articles (cluster_id);
+CREATE INDEX IF NOT EXISTS articles_pending_embed_idx ON articles (id) WHERE embedding IS NULL;
+CREATE INDEX IF NOT EXISTS articles_embedding_hnsw ON articles USING hnsw (embedding vector_cosine_ops);
+
+-- Anonymous users for now (id kept in the browser); Google sign-in can attach later.
+CREATE TABLE IF NOT EXISTS users (
+  id          uuid PRIMARY KEY,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  langs       text[] NOT NULL DEFAULT '{en,hi}',
+  followed    text[] NOT NULL DEFAULT '{}'   -- onboarding topics
+);
+
+-- Raw interaction log: the training data for a learned ranker later.
+CREATE TABLE IF NOT EXISTS events (
+  id          bigserial PRIMARY KEY,
+  user_id     uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  article_id  bigint REFERENCES articles(id) ON DELETE SET NULL,
+  type        text NOT NULL,   -- impression | click | dwell | like | dislike | save | share | hide_source | hide_topic
+  value       real,            -- dwell seconds, card-visible seconds, ...
+  meta        jsonb,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS events_user_idx ON events (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS events_article_idx ON events (article_id, type);
+
+-- Live profile, updated on every event batch.
+--   long_*    : interests, half-life 7 days
+--   session_* : what they are into right now, half-life 30 minutes
+-- Vectors are stored as decayed weighted sums (not normalised) with their weight, so a new event
+-- is an O(1) update.
+CREATE TABLE IF NOT EXISTS user_profiles (
+  user_id          uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  long_sum         vector(384),
+  long_weight      real NOT NULL DEFAULT 0,
+  long_at          timestamptz,
+  session_sum      vector(384),
+  session_weight   real NOT NULL DEFAULT 0,
+  session_at       timestamptz,
+  topic_affinity   jsonb NOT NULL DEFAULT '{}',   -- topic -> score (decayed)
+  source_affinity  jsonb NOT NULL DEFAULT '{}',   -- publisher -> score (decayed)
+  hidden_topics    text[] NOT NULL DEFAULT '{}',
+  hidden_sources   text[] NOT NULL DEFAULT '{}',
+  event_count      int NOT NULL DEFAULT 0,
+  updated_at       timestamptz NOT NULL DEFAULT now()
+);
+
+-- ───────── Google sign-in ─────────
+ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sub text UNIQUE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email text;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS name text;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS picture text;
+
+-- Session tokens for signed-in users (only the SHA-256 is stored).
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash  text PRIMARY KEY,
+  user_id     uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  last_used   timestamptz NOT NULL DEFAULT now()
+);
+
+-- One-time sign-in links: the app (or popup) creates one, the browser completes it at /login,
+-- the app polls it to collect its session. Single use, 10-minute life.
+CREATE TABLE IF NOT EXISTS auth_links (
+  code        text PRIMARY KEY,
+  anon_id     uuid,
+  user_id     uuid,
+  token       text,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
