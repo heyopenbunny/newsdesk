@@ -133,6 +133,7 @@ Newsdesk installed.
   Newsdesk (app menu)       desktop popup
   GNOME panel icon          switched on automatically the first time you open Newsdesk;
                             log out and back in once to load it (left-click opens the feed)
+  Start at login, updates    on by default; new releases are offered from the panel menu
 MSG
 EOF
 chmod 755 "$STAGE/DEBIAN/postinst"

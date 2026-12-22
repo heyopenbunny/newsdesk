@@ -6,6 +6,7 @@
 // process lets publisher pages render inside that reader (drops X-Frame-Options / CSP
 // frame-ancestors for frames in this window only) and relays: popup hidden → `nd:hidden`,
 // popup shown again → `nd:shown`, desktop notification clicked → `nd:open-story`.
+const crypto = require('crypto');
 const { app, BrowserWindow, WebContentsView, webFrameMain, Tray, Menu, Notification, globalShortcut, shell, screen } = require('electron');
 const { spawn, execFile } = require('child_process');
 const net = require('net');
@@ -354,6 +355,10 @@ function buildTray() {
   tray = new Tray(path.join(__dirname, 'tray.png'));
   tray.setToolTip('Newsdesk');
   tray.on('click', toggle);
+  refreshTrayMenu();
+}
+function refreshTrayMenu() {
+  if (!tray) return;
   tray.setContextMenu(Menu.buildFromTemplate([
     // (Under GNOME's AppIndicator a left-click opens this menu, so "open" comes first.)
     { label: 'Open Newsdesk', click: show },
@@ -370,9 +375,117 @@ function buildTray() {
       click: (m) => { state.hideOnBlur = m.checked; saveState(); } },
     { label: 'Phone size (412 × 880)', click: () => { state.width = 412; state.height = 880; saveState(); place(); } },
     { label: 'Reset position (bottom-right)', click: resetPosition },
+    { label: 'Start at login', type: 'checkbox', checked: autostartOn(), click: (m) => setAutostart(m.checked) },
     { type: 'separator' },
-    { label: 'Quit', click: () => { quitting = true; app.quit(); } },
+    ...(PACKAGED ? [{ label: update.ready ? `Update to ${update.ready.version}…` : 'Check for updates', click: () => update.ready ? installUpdate() : checkForUpdate(true) }] : []),
+    { label: `Quit (v${VERSION})`, click: () => { quitting = true; app.quit(); } },
   ]));
+}
+
+// ───────── start at login (on by default) ─────────
+// An XDG autostart entry starts the popup hidden at login; the popup starts the feed server.
+// Switched on once on first run; the menu switch turns it off for good.
+const AUTOSTART_DIR = path.join(os.homedir(), '.config', 'autostart');
+const AUTOSTART_FILES = ['newsdesk.desktop', 'discover-desk.desktop'].map((f) => path.join(AUTOSTART_DIR, f));
+const TEST = !!process.env.NEWSDESK_TEST;
+const PACKAGED = __dirname.startsWith('/opt/newsdesk/') || (TEST && !!process.env.NEWSDESK_TEST_PACKAGED);
+const VERSION = (TEST && process.env.NEWSDESK_TEST_VERSION) || app.getVersion();
+const LAUNCHER = PACKAGED ? '/usr/bin/discover-desk' : path.join(os.homedir(), '.local', 'bin', 'discover-desk');
+const autostartOn = () => AUTOSTART_FILES.some((f) => { try { return !/^Hidden=true/m.test(fs.readFileSync(f, 'utf8')); } catch { return false; } });
+function setAutostart(on) {
+  try {
+    if (on) {
+      fs.mkdirSync(AUTOSTART_DIR, { recursive: true });
+      fs.writeFileSync(AUTOSTART_FILES[0], `[Desktop Entry]\nType=Application\nName=Newsdesk\nComment=Personalised news popup\nExec=${LAUNCHER} --hidden\nIcon=${PACKAGED ? 'newsdesk' : path.join(__dirname, 'icon.png')}\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n`);
+    } else {
+      for (const f of AUTOSTART_FILES) try { fs.unlinkSync(f); } catch {}
+    }
+  } catch (e) { console.error('autostart:', e.message); }
+  refreshTrayMenu();
+}
+function ensureAutostartDefault() {
+  if (state.autostartSet) return;
+  state.autostartSet = true; saveState();
+  if (!autostartOn() && !TEST) setAutostart(true);
+}
+
+// ───────── updates (the .deb install only) ─────────
+// Every 6 hours look at the GitHub releases. A newer one is downloaded in the background and its
+// SHA-256 checked against the release's SHA256SUMS; then one notification offers to install it.
+// Installing a system package needs the administrator password (pkexec shows the usual dialog),
+// so the download is automatic and the install is one click. After it, Newsdesk restarts itself.
+const REPO_API = 'https://api.github.com/repos/newsdesk-oss/newsdesk/releases?per_page=10';
+const UPDATE_DIR = path.join(os.homedir(), '.cache', 'newsdesk', 'updates');
+const update = { ready: null, busy: false };
+const vnum = (v) => String(v).replace(/^v/, '').split(/[.-]/).slice(0, 3).map((n) => parseInt(n, 10) || 0);
+const newer = (a, b) => { const x = vnum(a), y = vnum(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
+function notify(body, onClick) {
+  if (!Notification.isSupported()) return;
+  const n = new Notification({ title: 'Newsdesk', body, icon: path.join(__dirname, 'icon.png') });
+  if (onClick) n.on('click', onClick);
+  shownNotifications.push(n); if (shownNotifications.length > 20) shownNotifications.shift();
+  n.show();
+}
+async function checkForUpdate(manual = false) {
+  if (!PACKAGED || update.busy) return;
+  update.busy = true;
+  try {
+    const res = await fetch(REPO_API, { headers: { 'User-Agent': 'newsdesk-updater', Accept: 'application/vnd.github+json' } });
+    if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
+    const rel = (await res.json()).filter((r) => !r.draft && newer(r.tag_name, VERSION))
+      .sort((a, b) => (newer(a.tag_name, b.tag_name) ? -1 : 1))[0];
+    if (!rel) { if (manual) notify(`You have the latest version (${VERSION}).`); return; }
+    const version = rel.tag_name.replace(/^v/, '');
+    const deb = rel.assets.find((a) => /_amd64\.deb$/.test(a.name));
+    const sums = rel.assets.find((a) => a.name === 'SHA256SUMS');
+    if (!deb || !sums) throw new Error(`release ${version} has no .deb or SHA256SUMS`);
+    const file = path.join(UPDATE_DIR, deb.name);
+    const want = (await (await fetch(sums.browser_download_url)).text()).split('\n')
+      .map((l) => l.trim().split(/\s+/)).find(([, n]) => n === deb.name)?.[0];
+    if (!/^[0-9a-f]{64}$/.test(want || '')) throw new Error('no checksum for ' + deb.name);
+    const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+    if (!(fs.existsSync(file) && sha(file) === want)) {
+      fs.mkdirSync(UPDATE_DIR, { recursive: true });
+      for (const f of fs.readdirSync(UPDATE_DIR)) fs.rmSync(path.join(UPDATE_DIR, f), { force: true });   // old downloads
+      const dl = await fetch(deb.browser_download_url, { headers: { 'User-Agent': 'newsdesk-updater' } });
+      if (!dl.ok) throw new Error(`download answered ${dl.status}`);
+      fs.writeFileSync(file + '.part', Buffer.from(await dl.arrayBuffer()));
+      if (sha(file + '.part') !== want) { fs.rmSync(file + '.part', { force: true }); throw new Error('checksum mismatch — download discarded'); }
+      fs.renameSync(file + '.part', file);
+    }
+    update.ready = { version, file };
+    refreshTrayMenu();
+    if (manual || state.updateNotified !== version) {
+      state.updateNotified = version; saveState();
+      notify(`Version ${version} is ready — click to install (asks for your password).`, installUpdate);
+    }
+  } catch (e) {
+    console.error('update check:', e.message);
+    if (manual) notify(`Couldn't check for updates: ${e.message}`);
+  } finally { update.busy = false; }
+}
+function installUpdate() {
+  if (!update.ready || update.installing) return;
+  const { version, file } = update.ready;
+  if (TEST) { console.log('[test] would run: pkexec apt-get install -y', file); return; }
+  update.installing = true;
+  // pkexec shows the desktop's password dialog; apt-get resolves dependencies like `apt install`.
+  execFile('pkexec', ['apt-get', 'install', '-y', '--allow-downgrades', file], { timeout: 15 * 60e3 }, (err, _out, errOut) => {
+    update.installing = false;
+    if (err) {
+      // 126/127: the password dialog was cancelled or refused — not an error worth shouting about.
+      if (err.code !== 126 && err.code !== 127) notify(`Update to ${version} failed: ${String(errOut || err.message).trim().split('\n').pop()}`);
+      return;
+    }
+    // Restart the feed server on the new code, then this app.
+    execFile('/usr/bin/newsdesk', ['stop'], () => {
+      spawn('/usr/bin/newsdesk', ['start'], { detached: true, stdio: 'ignore' }).unref();
+      try { fs.rmSync(file, { force: true }); } catch {}
+      quitting = true;
+      app.relaunch({ args: process.argv.slice(1).filter((a) => a !== '--hidden').concat(win.isVisible() ? [] : ['--hidden']) });
+      app.exit(0);
+    });
+  });
 }
 
 // ───────── notifications ─────────
@@ -444,7 +557,9 @@ function control(cmd, arg) {
     case 'quit': quitting = true; app.quit(); return;
     case 'ontop': state.alwaysOnTop = arg === 'on'; win.setAlwaysOnTop(state.alwaysOnTop); saveState(); return;
     case 'hideonblur': state.hideOnBlur = arg === 'on'; saveState(); return;
-    case 'state': return { alwaysOnTop: state.alwaysOnTop, hideOnBlur: state.hideOnBlur, visible: win.isVisible(), bounds: win.getBounds(), workArea: screen.getDisplayMatching(win.getBounds()).workArea, savedPos: state.pos || null };
+    case 'autostart': setAutostart(arg === 'on'); return;
+    case 'update': if (update.ready) installUpdate(); else checkForUpdate(true); return;
+    case 'state': return { autostart: autostartOn(), packaged: PACKAGED, version: VERSION, updateReady: update.ready?.version || null, alwaysOnTop: state.alwaysOnTop, hideOnBlur: state.hideOnBlur, visible: win.isVisible(), bounds: win.getBounds(), workArea: screen.getDisplayMatching(win.getBounds()).workArea, savedPos: state.pos || null };
     case 'hello': if (tray) { tray.destroy(); tray = null; } return { ok: true };
     default: return { error: 'unknown command' };
   }
@@ -483,11 +598,13 @@ module.exports.__test = { parseList, toList };
 function start() {
   loadState();
   ensureGnomeExtension();
+  ensureAutostartDefault();
   createWindow();
   startControlSocket();
   buildTray();
   setTimeout(pollNotifications, 30e3);
   setInterval(pollNotifications, POLL_MS);
+  if (PACKAGED) { setTimeout(checkForUpdate, 2 * 60e3); setInterval(checkForUpdate, 6 * 3600e3); }
   // Best effort on GNOME Wayland; the reliable route is a GNOME custom shortcut running
   // `discover-desk --toggle`.
   try { globalShortcut.register('Super+Alt+D', toggle); } catch {}

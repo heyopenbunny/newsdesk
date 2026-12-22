@@ -82,7 +82,13 @@ class NewsdeskButton extends PanelMenu.Button {
         this._hideOnBlur = new PopupMenu.PopupSwitchMenuItem('Hide when focus is lost', true);
         this._hideOnBlur.connect('toggled', (_i, on) => send(`hideonblur ${on ? 'on' : 'off'}`));
         this.menu.addMenuItem(this._hideOnBlur);
+        this._autostart = new PopupMenu.PopupSwitchMenuItem('Start at login', true);
+        this._autostart.connect('toggled', (_i, on) => send(`autostart ${on ? 'on' : 'off'}`));
+        this.menu.addMenuItem(this._autostart);
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        this._update = new PopupMenu.PopupMenuItem('Check for updates');
+        this._update.connect('activate', () => send('update'));
+        this.menu.addMenuItem(this._update);
         item('Quit Newsdesk', 'quit');
 
         // Show the app's real switch states whenever the menu opens.
@@ -92,6 +98,9 @@ class NewsdeskButton extends PanelMenu.Button {
                 if (!st) return;
                 this._onTop.setToggleState(!!st.alwaysOnTop);
                 this._hideOnBlur.setToggleState(!!st.hideOnBlur);
+                this._autostart.setToggleState(!!st.autostart);
+                this._update.visible = st.packaged !== false;
+                this._update.label.text = st.updateReady ? `Update to ${st.updateReady}…` : `Check for updates (v${st.version || '?'})`;
             });
         });
     }

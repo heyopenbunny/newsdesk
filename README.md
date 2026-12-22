@@ -155,6 +155,11 @@ Installed by the `.deb`, or from source with `desktop/install.sh`.
 - **GNOME:** the panel icon (left-click opens the popup, right-click for the menu) is switched on
   automatically the first time you open Newsdesk — log out and back in once to load it. Until then
   the app shows a fallback tray icon whose menu starts with *Open Newsdesk*.
+- **Starts at login** (switch it off with *Start at login* in the panel menu).
+- **Updates:** every 6 hours the popup checks the GitHub releases. A newer `.deb` is downloaded in
+  the background and checked against the release's `SHA256SUMS`; one notification then offers to
+  install it (your password, via the usual system dialog) and Newsdesk restarts on the new version.
+  *Check for updates* in the panel menu does it on demand.
 - Other desktops get a standard tray icon.
 
 ## How it works
