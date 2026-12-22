@@ -83,6 +83,7 @@ async function buildFeed(user, tzMin) {
       FROM events WHERE user_id = $6 GROUP BY article_id) s ON s.article_id = a.id
     WHERE a.published_at > now() - interval '${WINDOW_DAYS} days'
       AND a.embedding IS NOT NULL
+      AND a.image IS NOT NULL          -- stories without a photo are left out of the feed
       AND a.lang = ANY($1)
       AND NOT (a.publisher = ANY($2))
       AND NOT (a.topics && $3)`, params);

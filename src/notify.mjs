@@ -130,6 +130,7 @@ export async function considerUser(user, { now = new Date(), force = false } = {
     FROM articles a
     WHERE a.published_at > now() - ($3 || ' hours')::interval
       AND a.embedding IS NOT NULL
+      AND a.image IS NOT NULL
       AND a.lang = ANY($4)
       AND a.topics && $5
       AND NOT (a.topics && $6) AND NOT (a.publisher = ANY($7)) AND NOT (a.publisher = ANY($8))

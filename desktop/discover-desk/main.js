@@ -1,11 +1,12 @@
 // Discover Desk — the Newsdesk feed (~/newsdesk) in a phone-sized popup above the GNOME tray.
 // Tray icon / `discover-desk --toggle` show and hide it; closing hides it.
 //
-// Stories open in a reader window laid over the popup (slim bar: back · title · open in browser ·
-// close). Reading time is measured here — the time that window is actually focused — and handed
-// to the feed page as a `nd:dwell` event when the story closes, which is more exact than the
-// browser's "time away from the tab".
-const { app, BaseWindow, BrowserWindow, WebContentsView, Tray, Menu, Notification, globalShortcut, shell, screen } = require('electron');
+// Stories open in an in-page reader (public/app.js) that slides over the feed: nothing in the
+// window hides or swaps, so there is no flicker, and reading time is measured by the page. This
+// process lets publisher pages render inside that reader (drops X-Frame-Options / CSP
+// frame-ancestors for frames in this window only) and relays: popup hidden → `nd:hidden`,
+// popup shown again → `nd:shown`, desktop notification clicked → `nd:open-story`.
+const { app, BrowserWindow, Tray, Menu, Notification, globalShortcut, shell, screen } = require('electron');
 const { spawn } = require('child_process');
 const net = require('net');
 const path = require('path');
@@ -25,14 +26,14 @@ const HOME_ORIGIN = new URL(HOME).origin;
 const NEWSDESK_START = process.env.NEWSDESK_START
   || (fs.existsSync('/usr/bin/newsdesk') ? '/usr/bin/newsdesk' : path.join(os.homedir(), 'newsdesk', 'start.sh'));
 const STATE_FILE = () => path.join(app.getPath('userData'), 'state.json');
-const BAR_H = 44;
 const MAX_DWELL_S = 600;
 
 // Publishers serve their phone layout to a phone UA, which suits a 412px window.
 const chromeMajor = process.versions.chrome.split('.')[0];
 const MOBILE_UA = `Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeMajor}.0.0.0 Mobile Safari/537.36`;
 
-let win, tray, reader = null, quitting = false;
+let win, tray, quitting = false;
+let hiddenAt = Date.now();
 let state = { width: 412, height: 880, alwaysOnTop: true, hideOnBlur: true };
 const loadState = () => { try { Object.assign(state, JSON.parse(fs.readFileSync(STATE_FILE(), 'utf8'))); } catch {} };
 const saveState = () => { try { fs.writeFileSync(STATE_FILE(), JSON.stringify(state)); } catch {} };
@@ -62,19 +63,23 @@ function trayBounds() {
 let lastHide = 0;
 function show() {
   if (!win) return;
-  if (reader) { reader.win.setBounds(trayBounds()); layoutReader(); reader.win.show(); reader.win.focus(); return; }
+  const wasHidden = !win.isVisible();
   win.setBounds(trayBounds());
   win.show();
   win.setSkipTaskbar(true);
   win.focus();
+  if (wasHidden) page('nd:shown', { hiddenMs: Date.now() - hiddenAt });
 }
 function hideAll() {
-  if (reader) closeReader();
-  if (win && win.isVisible()) { win.hide(); lastHide = Date.now(); }
+  if (win && win.isVisible()) {
+    page('nd:hidden');            // the page closes an open story and records its reading time
+    win.hide();
+    lastHide = hiddenAt = Date.now();
+  }
 }
 function toggle() {
   if (!win) return;
-  const visible = (reader && reader.win.isVisible()) || win.isVisible();
+  const visible = win.isVisible();
   // Clicking the tray icon blurs the popup first (hide-on-blur), then fires click:
   // a click right after that hide means "close", not "reopen".
   if (visible) hideAll();
@@ -92,6 +97,7 @@ function createWindow() {
     webPreferences: { partition: 'persist:newsdesk', contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
   win.setMenu(null);
+  allowFraming(win.webContents.session);
   win.loadURL(HOME);
   if (!process.argv.includes('--hidden')) win.once('ready-to-show', show);
 
@@ -110,7 +116,8 @@ function createWindow() {
 
   win.on('close', (e) => { if (!quitting) { e.preventDefault(); hideAll(); } });
   win.on('resize', () => { const [w, h] = win.getSize(); state.width = w; state.height = h; saveState(); });
-  win.on('blur', () => { if (state.hideOnBlur && !reader) hideAll(); });
+  // Clicking away: close any open story (its reading time is recorded) and hide.
+  win.on('blur', () => { if (state.hideOnBlur) hideAll(); });
 
   win.webContents.on('before-input-event', (e, i) => {
     if (i.type !== 'keyDown') return;
@@ -119,102 +126,48 @@ function createWindow() {
     else if ((i.control && i.key.toLowerCase() === 'w') || (i.key === 'Escape' && !i.alt)) { /* page closes its own menus on Esc */ }
   });
 
-  // Story links (target=_blank) → reader window. Newsdesk's own sign-in page → the real browser
-  // (Google refuses sign-in inside embedded browsers). Other Newsdesk pages stay here.
+  // The page opens stories in its own reader; anything else that tries to open a window (the
+  // reader's "open in browser", links inside publisher pages, sign-in) goes to the real browser.
   const isNewsdesk = (u) => { try { const x = new URL(u), h = new URL(HOME); return x.port === h.port && ['127.0.0.1', 'localhost', h.hostname].includes(x.hostname); } catch { return false; } };
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (isNewsdesk(url)) {
       if (new URL(url).pathname.startsWith('/login')) shell.openExternal(url);
       else win.loadURL(url);
-    } else if (/^https?:\/\//.test(url)) openReader(url);
+    } else if (/^https?:\/\//.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e, url) => {
-    if (!url.startsWith(HOME_ORIGIN) && !url.startsWith('data:')) { e.preventDefault(); if (/^https?:/.test(url)) openReader(url); }
+    if (!isNewsdesk(url) && !url.startsWith('data:')) { e.preventDefault(); if (/^https?:/.test(url)) shell.openExternal(url); }
   });
 }
 
-// ───────── reader window ─────────
-const BAR_HTML = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
-  body{margin:0;height:${BAR_H}px;display:flex;align-items:center;gap:4px;padding:0 6px;font:13px system-ui,sans-serif;
-       background:#fff;border-bottom:1px solid #e4e7ec;color:#1f2328;-webkit-user-select:none;overflow:hidden}
-  a{display:grid;place-items:center;width:34px;height:34px;border-radius:50%;color:#5f6672;text-decoration:none;font-size:18px}
-  a:hover{background:#f0f2f5} #t{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#5f6672}
-</style></head><body>
-  <a href="dd://back" title="Back (Alt+←)">&#8592;</a><span id="t"></span>
-  <a href="dd://external" title="Open in browser">&#8599;</a><a href="dd://close" title="Back to feed (Esc)">&#10005;</a>
-</body></html>`;
+// ───────── page messages + framing ─────────
+const page = (name, detail) => win?.webContents
+  .executeJavaScript(`window.dispatchEvent(new CustomEvent(${JSON.stringify(name)}, { detail: ${JSON.stringify(detail ?? null)} }))`)
+  .catch(() => {});
 
-function layoutReader() {
-  if (!reader) return;
-  const [w, h] = reader.win.getContentSize();
-  reader.bar.setBounds({ x: 0, y: 0, width: w, height: BAR_H });
-  reader.page.setBounds({ x: 0, y: BAR_H, width: w, height: h - BAR_H });
-}
-
-function openReader(url) {
-  if (reader) { reader.page.webContents.loadURL(url); return; }
-  const rwin = new BaseWindow({ ...trayBounds(), frame: false, skipTaskbar: true, show: false, alwaysOnTop: state.alwaysOnTop, backgroundColor: '#ffffff' });
-  const bar = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, javascript: false } });
-  const page = new WebContentsView({ webPreferences: { partition: 'persist:articles', sandbox: true, contextIsolation: true, nodeIntegration: false } });
-  rwin.contentView.addChildView(page);
-  rwin.contentView.addChildView(bar);
-  reader = { win: rwin, bar, page, focusedMs: 0, focusSince: null };
-  layoutReader();
-
-  bar.webContents.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(BAR_HTML));
-  bar.webContents.on('will-navigate', (e, target) => {
-    e.preventDefault();
-    if (target === 'dd://back') goBackOrClose();
-    else if (target === 'dd://close') closeReader(true);
-    else if (target === 'dd://external') shell.openExternal(page.webContents.getURL());
+// Let publisher pages render in the in-page reader: for sub-frames of this window only, drop the
+// headers that forbid framing, and ask for the phone layout (the reader is phone-sized). The
+// iframe is sandboxed without allow-top-navigation, so a page can't navigate the app away.
+function allowFraming(ses) {
+  ses.webRequest.onHeadersReceived((d, cb) => {
+    if (d.resourceType !== 'subFrame') return cb({});
+    const headers = {};
+    for (const [k, v] of Object.entries(d.responseHeaders || {})) {
+      const key = k.toLowerCase();
+      if (key === 'x-frame-options') continue;
+      if (key === 'content-security-policy') {
+        headers[k] = v.map((p) => p.split(';').filter((x) => !/^\s*frame-ancestors\b/i.test(x)).join(';'));
+        continue;
+      }
+      headers[k] = v;
+    }
+    cb({ responseHeaders: headers });
   });
-  page.webContents.setUserAgent(MOBILE_UA);
-  page.webContents.on('page-title-updated', (_e, title) => {
-    bar.webContents.executeJavaScript(`document.getElementById('t').textContent = ${JSON.stringify(title)}`).catch(() => {});
+  ses.webRequest.onBeforeSendHeaders((d, cb) => {
+    if (d.resourceType === 'subFrame') d.requestHeaders['User-Agent'] = MOBILE_UA;
+    cb({ requestHeaders: d.requestHeaders });
   });
-  page.webContents.setWindowOpenHandler(({ url: u }) => { if (/^https?:/.test(u)) page.webContents.loadURL(u); return { action: 'deny' }; });
-  const keys = (e, i) => {
-    if (i.type !== 'keyDown') return;
-    if (i.key === 'Escape') { closeReader(true); e.preventDefault(); }
-    else if (i.alt && i.key === 'ArrowLeft') { goBackOrClose(); e.preventDefault(); }
-  };
-  page.webContents.on('before-input-event', keys);
-  bar.webContents.on('before-input-event', keys);
-
-  rwin.on('focus', () => { reader && (reader.focusSince = Date.now()); });
-  rwin.on('blur', () => {
-    if (!reader) return;
-    if (reader.focusSince) { reader.focusedMs += Date.now() - reader.focusSince; reader.focusSince = null; }
-    // Clicked away from the popup while reading: close the story; the feed stays hidden.
-    if (state.hideOnBlur) setTimeout(() => { if (reader && !reader.win.isFocused()) { closeReader(false); lastHide = Date.now(); } }, 50);
-  });
-  rwin.on('resize', layoutReader);
-  rwin.on('close', (e) => { if (reader && !quitting) { e.preventDefault(); closeReader(true); } });
-
-  page.webContents.loadURL(url);
-  win.hide();
-  rwin.show();
-  rwin.focus();
-}
-
-function goBackOrClose() {
-  const nav = reader?.page.webContents.navigationHistory;
-  if (nav && nav.canGoBack()) nav.goBack(); else closeReader(true);
-}
-
-// Report focused reading time to the feed page, then tear the reader down.
-function closeReader(returnToFeed) {
-  if (!reader) return;
-  const r = reader;
-  reader = null;
-  if (r.focusSince) r.focusedMs += Date.now() - r.focusSince;
-  const secs = Math.min(MAX_DWELL_S, Math.round(r.focusedMs / 100) / 10);
-  win.webContents.executeJavaScript(`window.dispatchEvent(new CustomEvent('nd:dwell', { detail: ${secs} }))`).catch(() => {});
-  if (returnToFeed) { win.setBounds(r.win.getBounds()); win.show(); win.focus(); }
-  r.page.webContents.close();
-  r.bar.webContents.close();
-  r.win.destroy();
 }
 
 // ───────── tray ─────────
@@ -224,8 +177,8 @@ function buildTray() {
   tray.on('click', toggle);
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Show / Hide', click: toggle },
-    { label: 'Feed', click: () => { closeReader(false); win.loadURL(HOME); show(); } },
-    { label: 'Your interests', click: () => { closeReader(false); win.loadURL(HOME + '#me'); show(); } },
+    { label: 'Feed', click: () => { win.loadURL(HOME); show(); } },
+    { label: 'Your interests', click: () => { win.loadURL(HOME + '#me'); show(); } },
     { label: 'Reload', click: () => win.webContents.reload() },
     { label: 'Open Newsdesk in browser', click: () => shell.openExternal(HOME) },
     { type: 'separator' },
@@ -258,8 +211,8 @@ async function pollNotifications() {
       const note = new Notification({ title: n.title, body: n.body, icon: path.join(__dirname, 'icon.png'), urgency: 'normal' });
       note.on('click', () => {
         fetch(`${HOME_ORIGIN}/api/notifications/${n.id}/opened`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ack: n.ack }) }).catch(() => {});
-        win.webContents.executeJavaScript(`window.dispatchEvent(new CustomEvent('nd:open', { detail: { articleId: ${JSON.stringify(n.articleId)} } }))`).catch(() => {});
-        if (/^https?:\/\//.test(n.url)) openReader(n.url);
+        show();
+        page('nd:open-story', { articleId: n.articleId, url: n.url, title: n.title });
       });
       note.show();
       shownNotifications.push(note);
@@ -298,14 +251,14 @@ function control(cmd, arg) {
     case 'toggle': anchorX = Number.isFinite(+arg) && arg !== undefined ? +arg : anchorX; toggle(); return;
     case 'show': show(); return;
     case 'hide': hideAll(); return;
-    case 'feed': closeReader(false); win.loadURL(HOME); show(); return;
-    case 'interests': closeReader(false); win.loadURL(HOME + '#me'); show(); return;
+    case 'feed': win.loadURL(HOME); show(); return;
+    case 'interests': win.loadURL(HOME + '#me'); show(); return;
     case 'reload': win.webContents.reload(); return;
     case 'browser': shell.openExternal(HOME); return;
     case 'quit': quitting = true; app.quit(); return;
     case 'ontop': state.alwaysOnTop = arg === 'on'; win.setAlwaysOnTop(state.alwaysOnTop); saveState(); return;
     case 'hideonblur': state.hideOnBlur = arg === 'on'; saveState(); return;
-    case 'state': return { alwaysOnTop: state.alwaysOnTop, hideOnBlur: state.hideOnBlur, visible: !!(win.isVisible() || (reader && reader.win.isVisible())) };
+    case 'state': return { alwaysOnTop: state.alwaysOnTop, hideOnBlur: state.hideOnBlur, visible: win.isVisible() };
     case 'hello': if (tray) { tray.destroy(); tray = null; } return { ok: true };
     default: return { error: 'unknown command' };
   }
