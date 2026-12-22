@@ -208,7 +208,27 @@ function sameSiteNone(cookie) {
 // Story pages that refuse to work in a frame (bot challenges, hard blocks): tell the page, which
 // shows "Open in browser" instead of a broken screen.
 const BLOCK_PAGE = /checking your browser|just a moment|attention required|access denied|enable (?:javascript and )?cookies|verify you are (?:a )?human|are you a robot|request blocked|unusual traffic/i;
+// Tell the page when the story frame has actually painted readable content, so it can drop its
+// preview without revealing a blank or half-drawn page (the swap used to flash).
+const READY_JS = `new Promise((r) => { const t = document.body && document.body.innerText.trim().length > 150;
+  if (!t) return r(false); requestAnimationFrame(() => requestAnimationFrame(() => r(true))); })`;
+async function pollReady(frame, url) {
+  const until = Date.now() + 8000;
+  while (Date.now() < until) {
+    if (frame.isDestroyed?.()) return;
+    const ok = await frame.executeJavaScript(READY_JS).catch(() => false);
+    if (ok) { page('nd:story-ready', { url }); return; }
+    await new Promise((r) => setTimeout(r, 120));
+  }
+}
 function watchStoryFrames() {
+  win.webContents.on('did-frame-navigate', (_e, url, _code, _text, isMain, pid, routingId) => {
+    if (isMain || !/^https?:/.test(url)) return;
+    try {
+      const frame = webFrameMain.fromId(pid, routingId);
+      if (frame && frame.parent === win.webContents.mainFrame) pollReady(frame, url);
+    } catch {}
+  });
   win.webContents.on('did-frame-finish-load', async (_e, isMain, pid, routingId) => {
     if (isMain) return;
     try {
@@ -247,13 +267,22 @@ function openTopLevel(url) {
     else if (i.type === 'keyDown' && i.alt && i.key === 'ArrowLeft') { if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack(); else page('nd:close-story'); e.preventDefault(); }
   });
   wc.loadURL(url);
-  win.contentView.addChildView(storyView);
-  layoutStoryView();
-  page('nd:story-native', { url });
+  // Show the view only once it has painted content; the page's preview covers until then.
+  const view = storyView;
+  let shown = false;
+  const show = () => {
+    if (shown || storyView !== view) return;
+    shown = true;
+    win.contentView.addChildView(view);
+    layoutStoryView();
+    page('nd:story-native', { url });
+  };
+  wc.once('dom-ready', () => pollReady(wc.mainFrame, url).then(show));
+  setTimeout(show, 8000);
 }
 function closeTopLevel() {
   if (!storyView) return;
-  win.contentView.removeChildView(storyView);
+  try { win.contentView.removeChildView(storyView); } catch {}
   storyView.webContents.close();
   storyView = null;
 }

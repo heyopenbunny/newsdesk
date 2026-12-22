@@ -191,10 +191,10 @@ main { max-width: 640px; margin: 0 auto; padding: 0 12px calc(env(safe-area-inse
 .reader-progress.done { width: 100%; opacity: 0; transition: width .2s, opacity .4s .2s; }
 .reader { will-change: transform; contain: strict; }
 .reader-body { position: relative; flex: 1; min-height: 0; }
-/* The page loads hidden behind the preview, so the slide-in only moves a pre-rendered layer. */
-.reader iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; opacity: 0; transition: opacity .25s; }
-.reader iframe.shown { opacity: 1; }
-.reader-preview { position: absolute; inset: 0; overflow: hidden; background: var(--surface); transition: opacity .25s; }
+/* The page loads and paints underneath the opaque preview (an invisible iframe may not paint,
+   which made the reveal flash); revealing only fades the preview away. */
+.reader iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
+.reader-preview { position: absolute; inset: 0; overflow: hidden; background: var(--surface); transition: opacity .2s ease-out; }
 .reader-preview.gone { opacity: 0; pointer-events: none; }
 .pv-img { aspect-ratio: 16 / 9; background: var(--surface-2); }
 .pv-img img { width: 100%; height: 100%; object-fit: cover; display: block; }

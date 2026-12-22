@@ -7,7 +7,7 @@ const PREFETCH_FROM_END = 3;          // load the next page when the 3rd-last ca
 const SKELETON_DELAY_MS = 150;        // show placeholders only if the first load is slower than this
 const UNDO_MS = 4000;                 // "Hidden · Undo" window before a hide is sent
 const AUTO_REFRESH_AFTER_MS = 30 * 60e3;
-const REVEAL_MAX_MS = 1200;           // story preview gives way to the real page by this point at the latest
+const REVEAL_MAX_MS = 8000;           // backstop only: normally the app reports when the page has painted
 const IN_APP = navigator.userAgent.includes('Electron');   // desktop popup: stories open in-page
 
 const view = document.getElementById('view');
@@ -184,6 +184,7 @@ function openStory(item, { fromNotification = false } = {}) {
   const reveal = () => { if (revealed) return; revealed = true; frame.classList.add('shown'); preview.classList.add('gone'); setTimeout(() => preview.remove(), 400); };
   const revealTimer = setTimeout(reveal, REVEAL_MAX_MS);
   let navs = -1;
+  // Reveal when the page has painted (the desktop app reports it), or at the frame's load event.
   frame.addEventListener('load', () => { navs++; progress.className = 'reader-progress done'; reveal(); });
   const btn = (icon, label, fn) => h('button', { class: 'icon-btn', 'aria-label': label, title: label, onclick: fn }, svg(icon, 22));
   const el = h('div', { class: 'reader', role: 'dialog', 'aria-modal': 'true', 'aria-label': item.title, tabindex: '-1' },
@@ -198,7 +199,7 @@ function openStory(item, { fromNotification = false } = {}) {
   );
   readerRoot.replaceChildren(el);
   document.title = 'Newsdesk — reading';
-  reader = { el, id: item.id, ms: 0, last: performance.now(), returnFocus: document.activeElement, revealTimer };
+  reader = { el, id: item.id, ms: 0, last: performance.now(), returnFocus: document.activeElement, revealTimer, reveal };
   reader.timer = setInterval(tickReader, 1000);
   el.focus({ preventScroll: true });   // keyboard users land in the reader; no ring on a button
 }
@@ -236,9 +237,11 @@ addEventListener('nd:open-story', (e) => {                        // a desktop n
 });
 // The app opened the story as a top-level page under our reader bar (the site refuses to run
 // embedded). Keep the bar; drop our frame and preview; keep counting reading time.
+addEventListener('nd:story-ready', () => reader?.reveal());
 addEventListener('nd:story-native', () => {
   if (!reader) return;
   reader.native = true;
+  clearTimeout(reader.revealTimer);
   reader.el.querySelector('.reader-body').replaceChildren();
   reader.el.querySelector('.reader-progress').className = 'reader-progress done';
 });
@@ -306,14 +309,26 @@ function openMenu(item, cardEl, opener) {
 // ───────── feed ─────────
 let feed = null;
 // Pressing on a card starts connecting to the publisher (DNS + TLS) before the click completes.
-const warmed = new Set();
+const warmed = new Set(), prefetched = new Set();
+const MAX_PREFETCH = 12;              // per visit: hovering over many cards mustn't burn data
 function warmUp(e) {
   if (!IN_APP) return;
-  let origin;
-  try { origin = new URL(e.currentTarget.href).origin; } catch { return; }
-  if (warmed.has(origin)) return;
-  warmed.add(origin);
-  document.head.append(h('link', { rel: 'preconnect', href: origin }));
+  let url;
+  try { url = new URL(e.currentTarget.href); } catch { return; }
+  if (!warmed.has(url.origin)) { warmed.add(url.origin); document.head.append(h('link', { rel: 'preconnect', href: url.origin })); }
+  // Fetch the article page itself, so the reader loads it from cache when the click lands.
+  if (!prefetched.has(url.href) && prefetched.size < MAX_PREFETCH) {
+    prefetched.add(url.href);
+    document.head.append(h('link', { rel: 'prefetch', href: url.href, as: 'document' }));
+  }
+}
+// Mouse resting on a card for 120 ms counts as intent (touch uses pointerdown).
+let hoverTimer;
+function hoverIntent(e) {
+  if (e.pointerType !== 'mouse') return;
+  clearTimeout(hoverTimer);
+  const target = e.currentTarget;
+  hoverTimer = setTimeout(() => warmUp({ currentTarget: target }), 120);
 }
 // Many feeds send the headline again as the summary; show a summary only if it adds something.
 const norm = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -359,11 +374,11 @@ function card(item, lead) {
   const explore = item.reason === 'Something new for you';
   const el = h('article', { class: `card ${lead ? 'lead' : 'row'}`, 'data-id': item.id },
     lead
-      ? h('a', { class: 'card-link', href: url, target: '_blank', rel: 'noopener noreferrer', onclick: onClick, onpointerdown: warmUp },
+      ? h('a', { class: 'card-link', href: url, target: '_blank', rel: 'noopener noreferrer', onclick: onClick, onpointerdown: warmUp, onpointerenter: hoverIntent, onpointerleave: () => clearTimeout(hoverTimer) },
           h('div', { class: 'img-wrap' }, image,
             h('div', { class: 'overlay' }, h('span', { class: 'pub', text: item.publisher }), when())),
           h('div', { class: 'body' }, title, usefulSummary(item) ? h('p', { class: 'summary', lang: item.lang, text: item.summary }) : null))
-      : h('a', { class: 'card-link', href: url, target: '_blank', rel: 'noopener noreferrer', onclick: onClick, onpointerdown: warmUp },
+      : h('a', { class: 'card-link', href: url, target: '_blank', rel: 'noopener noreferrer', onclick: onClick, onpointerdown: warmUp, onpointerenter: hoverIntent, onpointerleave: () => clearTimeout(hoverTimer) },
           h('div', { class: 'text' },
             h('div', { class: 'meta' }, h('span', { class: 'pub', text: item.publisher }), when()),
             title),
