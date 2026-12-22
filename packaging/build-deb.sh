@@ -57,7 +57,7 @@ echo "▸ launchers, menu entry, GNOME extension"
 mkdir -p "$STAGE/usr/bin" "$STAGE/usr/share/applications" "$STAGE/usr/share/pixmaps" "$STAGE/usr/share/gnome-shell/extensions"
 cat > "$STAGE/usr/bin/newsdesk" <<'EOF'
 #!/bin/sh
-# newsdesk start | stop | status | open | train
+# newsdesk start | stop | status | open | train | notify-check
 export NEWSDESK_DATA="${NEWSDESK_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/newsdesk}"
 export NODE=/opt/newsdesk/node/bin/node
 cd /opt/newsdesk/app || exit 1
@@ -67,7 +67,8 @@ case "${1:-start}" in
   status) "$NODE" -e "fetch('http://127.0.0.1:4600/api/stats').then(r=>r.json()).then(s=>console.log(s)).catch(()=>{console.log('not running');process.exit(1)})" ;;
   open)   exec xdg-open http://127.0.0.1:4600/ ;;
   train)  exec "$NODE" scripts/train-ranker.mjs ;;
-  *) echo "usage: newsdesk [start|stop|status|open|train]"; exit 2 ;;
+  notify-check) exec "$NODE" scripts/notify-check.mjs ;;
+  *) echo "usage: newsdesk [start|stop|status|open|train|notify-check]"; exit 2 ;;
 esac
 EOF
 cat > "$STAGE/usr/bin/discover-desk" <<'EOF'

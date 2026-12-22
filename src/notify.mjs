@@ -19,7 +19,10 @@ export const SLOTS = ['08:00', '12:30', '17:30', '20:30'];   // user's local tim
 const SLOT_WINDOW_MIN = 90;          // a slot can fire during the 90 min after it starts
 const MIN_GAP_H = 3;
 const FRESH_H = 6;
-const MIN_READS = 15;
+// A "genuine read" = 8+ s in the story (the same rule the ranker uses), or a like/save/share.
+// 30 s was too strict for a popup people skim: a real user with 32 reads, all 6–20 s, never qualified.
+export const GENUINE_SECS = 8;
+export const MIN_READS = 10;
 const BASE_PERCENTILE = 0.75;        // closer than 3 in 4 of the stories the user genuinely read
 const MISS_STEP = 0.05;              // +5 points per ignored notification in a row
 const MAX_PERCENTILE = 0.95;
@@ -64,7 +67,17 @@ const percentile = (xs, p) => {
 };
 
 // Decide for one user; returns the notification row created, or a reason it didn't send.
-export async function considerUser(user, { now = new Date(), force = false } = {}) {
+// How close a user is to getting notifications (shown on the interests page).
+export async function readiness(userId) {
+  const { rows: [r] } = await q(`
+    SELECT count(DISTINCT e.article_id)::int AS reads FROM events e
+    WHERE e.user_id = $1 AND e.created_at > now() - interval '14 days' AND e.article_id IS NOT NULL
+      AND ((e.type = 'dwell' AND e.value >= ${GENUINE_SECS}) OR e.type IN ('like','save','share'))`, [userId]);
+  return { reads: r.reads, needed: MIN_READS, readSecs: GENUINE_SECS };
+}
+
+// dryRun: decide but don't record or send anything (used by `newsdesk notify-check`).
+export async function considerUser(user, { now = new Date(), force = false, dryRun = false } = {}) {
   const slot = force ? `${new Date(now.getTime() + user.tz * 60e3).toISOString().slice(0, 16)}@forced` : openSlot(user.tz, now);
   if (!slot) return { skip: 'no slot open' };
 
@@ -87,7 +100,7 @@ export async function considerUser(user, { now = new Date(), force = false } = {
   // otherwise every read looks closer than any unread story ever could.
   const { rows: reads } = await q(`
     SELECT DISTINCT ON (a.id) a.id, a.topics[1] AS topic, a.embedding::text AS e,
-           bool_or((e.type = 'dwell' AND e.value >= 30) OR e.type IN ('like','save','share')) OVER (PARTITION BY a.id) AS genuine
+           bool_or((e.type = 'dwell' AND e.value >= ${GENUINE_SECS}) OR e.type IN ('like','save','share')) OVER (PARTITION BY a.id) AS genuine
     FROM events e JOIN articles a ON a.id = e.article_id
     WHERE e.user_id = $1 AND e.created_at > now() - interval '14 days' AND a.embedding IS NOT NULL
       AND ((e.type = 'dwell' AND e.value >= 8) OR e.type IN ('like','save','share'))`, [user.id]);
@@ -157,6 +170,7 @@ export async function considerUser(user, { now = new Date(), force = false } = {
   const [top, ...more] = best.slice(0, 3);
   const topic = topicLabel[top.topics.find((t) => strongTopics.includes(t))] || topicLabel[top.topics[0]];
   const body = `${top.publisher} · for your interest in ${topic}` + (more.length ? ` · +${more.length} more for you` : '');
+  if (dryRun) return { wouldSend: { title: top.title, body, confidence: +top.confidence.toFixed(2) }, bar, percentile: pct, candidates: cands.length, passing: best.length };
   const ack = crypto.randomBytes(12).toString('base64url');
   const { rows: [n] } = await q(`
     INSERT INTO notifications (user_id, article_id, extra_ids, slot, title, body, url, confidence, ack)

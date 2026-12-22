@@ -98,7 +98,9 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => appl
 let userId = localStorage.getItem('nd.user');
 let token = localStorage.getItem('nd.token');
 const api = async (path, opts = {}) => {
-  const headers = { 'Content-Type': 'application/json' };
+  // Only label a request as JSON when it has a body: the server rejects an empty "JSON" body,
+  // which silently broke body-less calls like Reset my history and Sign out.
+  const headers = opts.body ? { 'Content-Type': 'application/json' } : {};
   if (token) headers['x-nd-token'] = token;
   const res = await fetch(path, { headers, ...opts, body: opts.body ? JSON.stringify(opts.body) : undefined });
   if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
@@ -699,6 +701,20 @@ function defaultLangs(languages) {
   return new Set((extra.length ? ['en', ...extra] : ['en', 'hi']).filter((x) => have.has(x)));
 }
 
+// Topic tile (icon, English + Hindi name, tick). Used by onboarding and the interests page.
+function topicTile(t, selected, onChange) {
+  const b = h('button', { class: 'tile', 'aria-pressed': String(selected.has(t.id)) },
+    h('span', { class: 'emoji', 'aria-hidden': 'true', text: TOPIC_ICON[t.id] || '📰' }),
+    h('span', { class: 'names' }, h('span', { class: 'en', text: t.label }), h('span', { class: 'hi', lang: 'hi', text: t.hi })),
+    h('span', { class: 'tick' }, svg(CHECK, 16)));
+  b.onclick = () => {
+    selected.has(t.id) ? selected.delete(t.id) : selected.add(t.id);
+    b.setAttribute('aria-pressed', String(selected.has(t.id)));
+    onChange?.();
+  };
+  return b;
+}
+
 async function showOnboarding() {
   feed = null;
   const [topics, languages] = await Promise.all([api('/api/topics'), api('/api/languages')]);
@@ -712,19 +728,6 @@ async function showOnboarding() {
     go.disabled = n < MIN || !langs.size;
     go.textContent = !langs.size ? 'Pick a language' : n < MIN ? `Pick ${MIN - n} more` : 'Show my feed';
     count.textContent = `${n} picked`;
-  };
-  const toggle = (set, key, el) => () => {
-    set.has(key) ? set.delete(key) : set.add(key);
-    el.setAttribute('aria-pressed', String(set.has(key)));
-    update();
-  };
-  const tile = (t) => {
-    const b = h('button', { class: 'tile', 'aria-pressed': 'false' },
-      h('span', { class: 'emoji', 'aria-hidden': 'true', text: TOPIC_ICON[t.id] || '📰' }),
-      h('span', { class: 'names' }, h('span', { class: 'en', text: t.label }), h('span', { class: 'hi', lang: 'hi', text: t.hi })),
-      h('span', { class: 'tick' }, svg(CHECK, 16)));
-    b.onclick = toggle(followed, t.id, b);
-    return b;
   };
   go.onclick = async () => {
     go.disabled = true;
@@ -747,7 +750,7 @@ async function showOnboarding() {
       h('h2', { text: 'Languages' }),
       languageGrid(languages, langs, update),
       h('h2', {}, 'Topics ', h('span', { class: 'sub', text: `· pick at least ${MIN}` })),
-      h('div', { class: 'tiles' }, topics.map(tile)),
+      h('div', { class: 'tiles' }, topics.map((t) => topicTile(t, followed, update))),
       signIn),
     h('div', { class: 'actionbar' }, count, go));
 }
@@ -756,7 +759,16 @@ async function showOnboarding() {
 async function showMe() {
   flush();
   feed = null;
-  const [me, cfg, languages] = await Promise.all([api(`/api/users/${userId}`), getAuthConfig(), api('/api/languages')]);
+  const [me, cfg, languages, topics] = await Promise.all([api(`/api/users/${userId}`), getAuthConfig(), api('/api/languages'), api('/api/topics')]);
+  const myTopics = new Set(me.followed);
+  let topicSave;
+  const saveTopics = () => {
+    clearTimeout(topicSave);
+    topicSave = setTimeout(async () => {
+      try { await api(`/api/users/${userId}`, { method: 'PATCH', body: { followed: [...myTopics] } }); toast('Topics updated — refresh to see the change'); }
+      catch { toast("Couldn't save your topics"); }
+    }, 600);
+  };
   const myLangs = new Set(me.langs);
   let langSave;
   const saveLangs = () => {
@@ -779,7 +791,10 @@ async function showMe() {
       h('button', { class: 'icon-btn', 'aria-label': 'Back to feed', title: 'Back to feed', onclick: () => { location.hash = ''; } }, svg(ICON.back, 22)),
       h('h1', { text: 'Your interests' })),
     h('p', { text: `Learned from ${me.profile.events} interactions. Recent reading counts most; older interests fade over about a week.` }),
-    h('h2', { text: 'Topics' }), ...rows(me.profile.topTopics, (t) => t.label),
+    h('h2', {}, 'Topics you follow ', h('span', { class: 'sub', text: '· tap to add or remove' })),
+    h('div', { class: 'tiles' }, topics.map((t) => topicTile(t, myTopics, saveTopics))),
+
+    h('h2', { text: 'What you read most' }), ...rows(me.profile.topTopics, (t) => t.label),
     h('h2', { text: 'Sources you read' }), ...rows(me.profile.topSources, (t) => t.key),
     hidden.length ? h('div', {},
       h('h2', { text: 'Hidden' }), h('p', { class: 'note', text: hidden.join(', ') }),
@@ -790,6 +805,9 @@ async function showMe() {
 
     h('h2', { text: 'Notifications' }),
     h('p', { class: 'note', text: `Up to 4 a day (${me.notify.slots.join(', ')}), only for a fresh story we're confident you'll like. Ignored ones make us pickier.` }),
+    me.notify.enabled ? h('p', { class: 'note notify-status' }, me.notify.reads >= me.notify.needed
+      ? `Active — you've read ${me.notify.reads} stories for ${me.notify.readSecs}+ seconds.`
+      : `Starts after you've read ${me.notify.needed} stories for ${me.notify.readSecs}+ seconds — ${me.notify.reads} so far.`) : null,
     h('div', { class: 'btn-row' },
       seg(me.notify.enabled ? 'on' : 'off', [['on', 'Notifications on', ICON.bell], ['off', 'Notifications off', ICON.bellOff]], async (v) => { await api(`/api/users/${userId}`, { method: 'PATCH', body: { notify: v === 'on' } }); showMe(); }, 'Notifications'),
       me.notify.enabled && pushSupported() && Notification.permission !== 'granted' && !IN_APP
@@ -807,8 +825,31 @@ async function showMe() {
         : null,
 
     h('div', { class: 'btn-row', style: 'margin-top:28px' },
-      h('button', { class: 'btn danger', text: 'Reset my history', onclick: async () => { await api(`/api/users/${userId}/reset`, { method: 'POST' }); toast('History cleared'); showMe(); } })),
+      h('button', { class: 'btn danger', text: 'Reset my history', onclick: (e) => confirmReset(e.currentTarget) })),
   ));
+}
+
+// Reset is permanent, so it asks first (an in-page sheet, not a browser dialog).
+function confirmReset(opener) {
+  const close = () => { menuRoot.replaceChildren(); if (opener?.isConnected) opener.focus({ preventScroll: true }); };
+  const go = h('button', { class: 'btn danger', text: 'Reset' });
+  go.onclick = async () => {
+    go.disabled = true;
+    try {
+      await api(`/api/users/${userId}/reset`, { method: 'POST' });
+      menuRoot.replaceChildren();
+      toast('History cleared — your feed starts fresh');
+      showMe();
+    } catch { go.disabled = false; toast("Couldn't reset. Is Newsdesk running?"); }
+  };
+  const sheet = h('div', { class: 'sheet confirm', role: 'alertdialog', 'aria-modal': 'true', 'aria-label': 'Reset your history?' },
+    h('h2', { text: 'Reset your history?' }),
+    h('p', { text: 'Everything Newsdesk learned from your reading — interests, sources, hidden topics — is deleted. Your languages and followed topics stay. This can\u2019t be undone.' }),
+    h('div', { class: 'btn-row' }, h('button', { class: 'btn', text: 'Cancel', onclick: close }), go));
+  toastRoot.replaceChildren();
+  menuRoot.replaceChildren(h('div', { class: 'sheet-backdrop', onclick: close }), sheet);
+  menuRoot.close = close;
+  sheet.querySelector('.btn').focus();
 }
 
 // ───────── routing ─────────

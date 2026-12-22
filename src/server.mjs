@@ -10,7 +10,7 @@ import { feedPage } from './rank.mjs';
 import { TOPICS, TOPIC_IDS } from './topics.mjs';
 import { LANGUAGES, LANG_IDS } from './languages.mjs';
 import { authUser, registerAuthRoutes } from './auth.mjs';
-import { vapidKeys, markOpened, SLOTS } from './notify.mjs';
+import { vapidKeys, markOpened, SLOTS, readiness } from './notify.mjs';
 
 const PORT = Number(process.env.PORT || 4600);
 const EVENT_TYPES = new Set(['impression', 'click', 'dwell', 'like', 'dislike', 'save', 'share', 'hide_source', 'hide_topic']);
@@ -50,7 +50,7 @@ app.get('/api/users/:id', async (req, reply) => {
   return {
     id: u.id, langs: u.langs, followed: u.followed,
     account: u.google_sub ? { name: u.name, email: u.email, picture: u.picture } : null,
-    notify: { enabled: u.notify_enabled, slots: SLOTS },
+    notify: { enabled: u.notify_enabled, slots: SLOTS, ...(await readiness(u.id)) },
     profile: {
       events: p.eventCount,
       topTopics: top(p.topicAff, 8).map((t) => ({ ...t, label: TOPICS.find((x) => x.id === t.key)?.label || t.key })),
