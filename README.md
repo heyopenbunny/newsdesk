@@ -152,9 +152,9 @@ npm install
 Installed by the `.deb`, or from source with `desktop/install.sh`.
 
 - Open **Newsdesk** from your app menu, or run `discover-desk`. Running it again toggles the popup.
-- **GNOME:** log out and back in once after installing (GNOME only discovers new extensions at
-  login), then `gnome-extensions enable newsdesk-tray@local`. Left-click the panel icon to open
-  the popup above it; right-click for the menu.
+- **GNOME:** the panel icon (left-click opens the popup, right-click for the menu) is switched on
+  automatically the first time you open Newsdesk — log out and back in once to load it. Until then
+  the app shows a fallback tray icon whose menu starts with *Open Newsdesk*.
 - Other desktops get a standard tray icon.
 
 ## How it works

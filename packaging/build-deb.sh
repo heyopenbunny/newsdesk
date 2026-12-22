@@ -131,7 +131,8 @@ Newsdesk installed.
   newsdesk start            start the feed (first start creates ~/.local/share/newsdesk and
                             downloads the ~120 MB embedding model)
   Newsdesk (app menu)       desktop popup
-  GNOME panel icon          log out and in, then: gnome-extensions enable newsdesk-tray@local
+  GNOME panel icon          switched on automatically the first time you open Newsdesk;
+                            log out and back in once to load it (left-click opens the feed)
 MSG
 EOF
 chmod 755 "$STAGE/DEBIAN/postinst"

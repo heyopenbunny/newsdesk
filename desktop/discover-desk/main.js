@@ -7,7 +7,7 @@
 // frame-ancestors for frames in this window only) and relays: popup hidden → `nd:hidden`,
 // popup shown again → `nd:shown`, desktop notification clicked → `nd:open-story`.
 const { app, BrowserWindow, WebContentsView, webFrameMain, Tray, Menu, Notification, globalShortcut, shell, screen } = require('electron');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const net = require('net');
 const path = require('path');
 const fs = require('fs');
@@ -355,7 +355,10 @@ function buildTray() {
   tray.setToolTip('Newsdesk');
   tray.on('click', toggle);
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Show / Hide', click: toggle },
+    // (Under GNOME's AppIndicator a left-click opens this menu, so "open" comes first.)
+    { label: 'Open Newsdesk', click: show },
+    { label: 'Hide', click: hideAll },
+    { type: 'separator' },
     { label: 'Feed', click: () => { win.loadURL(HOME); show(); } },
     { label: 'Your interests', click: () => { win.loadURL(HOME + '#me'); show(); } },
     { label: 'Reload', click: () => win.webContents.reload() },
@@ -447,8 +450,39 @@ function control(cmd, arg) {
   }
 }
 
+// ───────── GNOME panel extension: switch it on for this user, once ─────────
+// The .deb installs the newsdesk-tray extension (left-click opens the feed), but GNOME needs it in
+// the user's enabled-extensions list and only loads new extensions at login. On first start, add
+// it to the list (append, never replace) and say once that a re-login finishes the job. Done only
+// once per user, so turning the extension off later sticks.
+const EXT_UUID = 'newsdesk-tray@local';
+const EXT_DIRS = ['/usr/share/gnome-shell/extensions', path.join(os.homedir(), '.local/share/gnome-shell/extensions')].map((d) => path.join(d, EXT_UUID));
+// "['a@x', 'b@y']" or "@as []" → ['a@x', 'b@y']
+const parseList = (out) => [...String(out).matchAll(/'([^']*)'/g)].map((m) => m[1]);
+const toList = (items) => `[${items.map((x) => `'${x.replace(/'/g, '')}'`).join(', ')}]`;
+function ensureGnomeExtension() {
+  if (state.extensionOffered || !/gnome/i.test(process.env.XDG_CURRENT_DESKTOP || '')) return;
+  if (!EXT_DIRS.some((d) => fs.existsSync(d))) return;
+  const dry = !!process.env.NEWSDESK_TEST;   // tests never touch the real settings
+  execFile('gsettings', ['get', 'org.gnome.shell', 'enabled-extensions'], (err, out) => {
+    if (err) return;
+    const list = parseList(out);
+    state.extensionOffered = true;
+    saveState();
+    if (list.includes(EXT_UUID)) return;
+    const next = toList([...list, EXT_UUID]);
+    if (dry) { console.log('[test] would set enabled-extensions to', next); return; }
+    execFile('gsettings', ['set', 'org.gnome.shell', 'enabled-extensions', next], (e2) => {
+      if (e2 || !Notification.isSupported()) return;
+      new Notification({ title: 'Newsdesk', body: 'Log out and back in once to get the Newsdesk panel icon — left-click opens your feed.', icon: path.join(__dirname, 'icon.png') }).show();
+    });
+  });
+}
+module.exports.__test = { parseList, toList };
+
 function start() {
   loadState();
+  ensureGnomeExtension();
   createWindow();
   startControlSocket();
   buildTray();
