@@ -6,7 +6,7 @@ import { dot, normalize } from './vec.mjs';
 
 export const TOPICS = [
   { id: 'india-politics', examples: ["PM Modi addresses rally ahead of state assembly polls", "Opposition walks out of Lok Sabha over bill", "प्रधानमंत्री मोदी ने विपक्ष पर साधा निशाना", "कांग्रेस ने भाजपा सरकार पर लगाए आरोप"], label: 'Indian politics', hi: 'भारतीय राजनीति', text: 'Indian politics, government, parliament, BJP, Congress, elections, ministers | भारत की राजनीति, सरकार, संसद, चुनाव, मंत्री' },
-  { id: 'world', examples: ["Ceasefire talks resume as fighting continues in Gaza", "EU leaders meet over Ukraine aid package", "रूस-यूक्रेन युद्ध में नया मोड़", "इजरायल और ईरान के बीच तनाव बढ़ा"], label: 'World', hi: 'दुनिया', text: 'international news, diplomacy, war, foreign governments, United Nations | अंतरराष्ट्रीय खबरें, विदेश, युद्ध, कूटनीति' },
+  { id: 'world', examples: ["Le gouvernement fait face à une motion de censure", "El parlamento aprueba la reforma", "Die Regierung kündigt neue Sanktionen an", "الحكومة تواجه تصويتا على الثقة", "Governo anuncia novas medidas", "Ceasefire talks resume as fighting continues in Gaza", "EU leaders meet over Ukraine aid package", "रूस-यूक्रेन युद्ध में नया मोड़", "इजरायल और ईरान के बीच तनाव बढ़ा"], label: 'World', hi: 'दुनिया', text: 'international news, diplomacy, war, foreign governments, United Nations | अंतरराष्ट्रीय खबरें, विदेश, युद्ध, कूटनीति' },
   { id: 'us-politics', examples: ["Trump signs executive order on immigration", "Senate Republicans block Democratic spending bill", "ट्रंप ने नए टैरिफ का ऐलान किया"], label: 'US politics', hi: 'अमेरिकी राजनीति', text: 'United States politics, White House, Congress, Senate, US president | अमेरिका की राजनीति, व्हाइट हाउस' },
   { id: 'business', examples: ["Reliance reports 12% rise in quarterly profit", "Startup raises $50 million in Series B funding", "टाटा मोटर्स का मुनाफा बढ़ा", "कंपनी ने कर्मचारियों की छंटनी की"], label: 'Business', hi: 'व्यापार', text: 'companies, corporate earnings, industry, deals, startups funding, economy | कंपनियां, व्यापार, अर्थव्यवस्था, उद्योग' },
   { id: 'markets', examples: ["Sensex falls 500 points as banks drag", "Gold prices hit record high", "शेयर बाजार में भारी गिरावट, निफ्टी लुढ़का", "आज सोने-चांदी के दाम"], label: 'Markets & money', hi: 'बाज़ार और पैसा', text: 'stock market, Sensex, Nifty, shares, mutual funds, gold price, personal finance, banking | शेयर बाजार, सेंसेक्स, निफ्टी, सोना, निवेश, बैंक' },
@@ -22,7 +22,7 @@ export const TOPICS = [
   { id: 'entertainment', examples: ["Taylor Swift announces world tour", "Netflix renews hit series for new season", "Oscars nominations announced", "K-pop star announces divorce"], label: 'Hollywood & TV', hi: 'मनोरंजन', text: 'Hollywood, movies, TV shows, streaming, celebrities, music, awards | मनोरंजन, टीवी, संगीत, सेलिब्रिटी' },
   { id: 'gaming', examples: ["GTA 6 release date confirmed", "PlayStation 5 price cut announced", "Nintendo Switch game review"], label: 'Gaming', hi: 'गेमिंग', text: 'video games, PlayStation, Xbox, Nintendo, PC gaming, esports | वीडियो गेम, गेमिंग' },
   { id: 'auto', examples: ["Maruti launches new SUV in India", "Tesla recalls cars over software issue", "नई इलेक्ट्रिक कार लॉन्च, जानें रेंज", "बाइक की कीमत और फीचर्स"], label: 'Cars & bikes', hi: 'ऑटो', text: 'cars, bikes, electric vehicles, launches, automobile industry, Tesla | कार, बाइक, इलेक्ट्रिक वाहन, ऑटो' },
-  { id: 'crime', examples: ["Police arrest three in murder case", "Supreme Court grants bail to accused", "पुलिस ने आरोपी को गिरफ्तार किया", "कोर्ट ने सुनाई सजा"], label: 'Crime & law', hi: 'अपराध और कानून', text: 'crime, police, court, Supreme Court verdict, murder, arrest | अपराध, पुलिस, अदालत, सुप्रीम कोर्ट, गिरफ्तार' },
+  { id: 'crime', examples: ["Le tribunal condamne l'ancien ministre", "Bundesgerichtshof urteilt über Haftung", "المحكمة تصدر حكما", "Police arrest three in murder case", "Supreme Court grants bail to accused", "पुलिस ने आरोपी को गिरफ्तार किया", "कोर्ट ने सुनाई सजा"], label: 'Crime & law', hi: 'अपराध और कानून', text: 'crime, police, court, Supreme Court verdict, murder, arrest | अपराध, पुलिस, अदालत, सुप्रीम कोर्ट, गिरफ्तार' },
   { id: 'states', examples: ["Lucknow: new flyover opens to traffic", "Bihar government announces scheme for farmers", "उत्तर प्रदेश में नई योजना शुरू", "जयपुर में सड़क हादसा"], label: 'Indian states & cities', hi: 'राज्य और शहर', text: 'Uttar Pradesh, Bihar, Rajasthan, Delhi, Mumbai, local city news, state government | उत्तर प्रदेश, बिहार, राजस्थान, दिल्ली, शहर की खबरें' },
   { id: 'education', examples: ["CBSE board exam date sheet released", "UPSC result declared, check toppers", "सरकारी नौकरी: भर्ती के लिए आवेदन शुरू", "परीक्षा का रिजल्ट जारी"], label: 'Education & jobs', hi: 'शिक्षा और नौकरी', text: 'education, exams, results, students, government jobs, recruitment, careers | शिक्षा, परीक्षा, रिजल्ट, सरकारी नौकरी, भर्ती' },
   { id: 'religion', examples: ["Today's horoscope for all zodiac signs", "Festival puja muhurat and rituals", "आज का राशिफल", "मंदिर में श्रद्धालुओं की भीड़"], label: 'Religion & astrology', hi: 'धर्म और ज्योतिष', text: 'religion, festivals, temples, astrology, horoscope, puja | धर्म, त्योहार, मंदिर, ज्योतिष, राशिफल' },
@@ -47,10 +47,16 @@ export async function loadTopicPrototypes() {
 
 // Best topic always; a second one if it is nearly as close. e5 similarities sit in a narrow band
 // (~0.75–0.9), so the margin is small and relative.
-export async function topicsFor(vec) {
+// Languages of India: "Indian politics" / "Indian states & cities" only make sense for these (and
+// English/Hindi). For other languages those labels mean "politics somewhere else" → World.
+const INDIAN_LANGS = new Set(['en', 'hi', 'bn', 'ta', 'te', 'mr', 'gu', 'pa', 'ml', 'kn', 'ur']);
+const INDIA_ONLY = new Set(['india-politics', 'states']);
+
+export async function topicsFor(vec, lang = 'en') {
   const ps = await loadTopicPrototypes();
   const scored = ps.map((p) => ({ id: p.id, s: dot(vec, p.vec) })).sort((a, b) => b.s - a.s);
   const out = [scored[0].id];
   if (scored[1].s >= scored[0].s - 0.012) out.push(scored[1].id);
-  return out;
+  if (INDIAN_LANGS.has(lang)) return out;
+  return [...new Set(out.map((t) => (INDIA_ONLY.has(t) ? 'world' : t)))];
 }

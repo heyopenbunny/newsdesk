@@ -67,15 +67,20 @@ async function buildFeed(user, tzMin) {
   const maxN = Math.max(1, ...cents.map((c) => c.n));
   // Weight is only a tie-break: e5 similarities live in a narrow band, so scaling them would bury a
   // smaller interest. How much each interest counts is the topic-affinity term's job.
-  params.push(cents.length ? JSON.stringify(cents.map((c) => ({ v: c.v, w: Math.sqrt(c.n / maxN) }))) : null);
+  const centsParam = cents.length ? JSON.stringify(cents.map((c) => ({ v: c.v, w: Math.sqrt(c.n / maxN) }))) : null;
+  // Two passes, because comparing every candidate (~9k) with every recent read was most of the
+  // time (680 ms of a 1 s request). Pass 1 scores all candidates on the cheap signals and returns
+  // numbers only; pass 2 adds the "read that already" check and the text for a shortlist. The
+  // read-already term can only push a story down, so a story outside the shortlist couldn't win.
+  if (cents.length) params[3] = null;                // the single long vector is only a fallback
+  const readsParam = params.pop();                   // pass 2 only
+  params.push(centsParam);
   const { rows } = await q(`
-    WITH reads AS MATERIALIZED (SELECT x::text::vector AS v FROM json_array_elements_text(coalesce($7::json, '[]'::json)) x),
-         cents AS MATERIALIZED (SELECT c.v::vector AS v, c.w FROM json_to_recordset(coalesce($8::json, '[]'::json)) AS c(v text, w float))
-    SELECT a.id, a.url, a.title, a.summary, a.image, a.publisher, a.lang, a.topics, a.cluster_id, a.published_at, a.popularity,
+    WITH cents AS MATERIALIZED (SELECT c.v::vector AS v, c.w FROM json_to_recordset(coalesce($7::json, '[]'::json)) AS c(v text, w float))
+    SELECT a.id, a.publisher, a.lang, a.topics, a.cluster_id, a.published_at, a.popularity,
            CASE WHEN $4::vector IS NULL THEN NULL ELSE 1 - (a.embedding <=> $4::vector) END AS sim_long,
            CASE WHEN $5::vector IS NULL THEN NULL ELSE 1 - (a.embedding <=> $5::vector) END AS sim_sess,
            coalesce(s.impressions, 0) AS impressions, coalesce(s.clicked, false) AS clicked,
-           (SELECT max(1 - (a.embedding <=> r.v)) FROM reads r) AS sim_read,
            (SELECT max((1 - (a.embedding <=> c.v)) + 0.005 * c.w) FROM cents c) AS sim_multi
     FROM articles a
     LEFT JOIN (
@@ -84,6 +89,7 @@ async function buildFeed(user, tzMin) {
     WHERE a.published_at > now() - interval '${WINDOW_DAYS} days'
       AND a.embedding IS NOT NULL
       AND a.image IS NOT NULL          -- stories without a photo are left out of the feed
+      AND (a.image_w IS NULL OR (a.image_w >= 300 AND a.image_h >= 170))   -- …and blurry ones
       AND a.lang = ANY($1)
       AND NOT (a.publisher = ANY($2))
       AND NOT (a.topics && $3)`, params);
@@ -110,12 +116,12 @@ async function buildFeed(user, tzMin) {
       popular: (0.1 + 0.3 * (1 - conf)) * r.popularityN,
       fresh: 0.08 * Math.pow(0.5, (now - r.published_at.getTime()) / (6 * 36e5)),
       seen: -0.12 * Math.min(r.impressions, 4),
-      // 0 below 0.86 similarity to something just read, full −0.4 at 0.94+.
-      readAlready: -0.4 * Math.min(1, Math.max(0, ((r.sim_read ?? 0) - 0.86) / 0.08)),
+      readAlready: 0,                // filled in by pass 2 for the shortlist
     };
     r.score = learnedScore(parts) ?? Object.values(parts).reduce((a, b) => a + b, 0);
     r.parts = parts;
   }
+  const rescore = (r) => { r.score = learnedScore(r.parts) ?? Object.values(r.parts).reduce((a, b) => a + b, 0); };
 
   // Group by local day, newest day first.
   const todayKey = dayKey(new Date(), tzMin);
@@ -125,14 +131,44 @@ async function buildFeed(user, tzMin) {
     if (!byDay.has(k)) byDay.set(k, []);
     byDay.get(k).push(r);
   }
+  // Coverage per story uses the whole day. The shortlist keeps the best 3× of what a day shows,
+  // plus the best exploration candidates (popular, outside the user's top topics), which can sit
+  // much deeper in the ranking than the 3× cut.
   const topTopics = new Set(Object.entries(p.topicAff).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([t]) => t));
+  const explorable = (r) => !r.topics.some((t) => topTopics.has(t)) && r.popularityN > 0.3;
+  const outletsByDay = new Map();
+  const shortlist = [];
+  for (const [key, list] of byDay) {
+    const outlets = new Map();
+    for (const r of list) outlets.set(r.cluster_id, (outlets.get(r.cluster_id) || 0) + 1);
+    outletsByDay.set(key, outlets);
+    const keep = new Set([...list].sort((a, b) => b.score - a.score).slice(0, PER_DAY * 3));
+    for (const r of list.filter(explorable).sort((a, b) => b.score - a.score).slice(0, 60)) keep.add(r);
+    byDay.set(key, [...keep]);
+    shortlist.push(...keep);
+  }
+  // Pass 2: text + read-already similarity for the shortlist only.
+  if (shortlist.length) {
+    const { rows: more } = await q(`
+      WITH reads AS MATERIALIZED (SELECT x::text::vector AS v FROM json_array_elements_text(coalesce($2::json, '[]'::json)) x)
+      SELECT a.id, a.url, a.title, a.summary, a.image, a.image_w,
+             (SELECT max(1 - (a.embedding <=> r.v)) FROM reads r) AS sim_read
+      FROM articles a WHERE a.id = ANY($1)`, [shortlist.map((r) => r.id), readsParam]);
+    const byId = new Map(more.map((m) => [String(m.id), m]));
+    for (const r of shortlist) {
+      const m = byId.get(String(r.id));
+      if (!m) continue;
+      Object.assign(r, { url: m.url, title: m.title, summary: m.summary, image: m.image, imageW: m.image_w });
+      // 0 below 0.86 similarity to something just read, full −0.4 at 0.94+.
+      r.parts.readAlready = -0.4 * Math.min(1, Math.max(0, ((m.sim_read ?? 0) - 0.86) / 0.08));
+      rescore(r);
+    }
+  }
   const out = [];
   const usedClusters = new Set();
   for (const key of [...byDay.keys()].sort().reverse()) {
-    const pool = byDay.get(key).sort((a, b) => b.score - a.score);
-    // Coverage count per story, shown as "+N sources".
-    const outlets = new Map();
-    for (const r of pool) outlets.set(r.cluster_id, (outlets.get(r.cluster_id) || 0) + 1);
+    const pool = byDay.get(key).filter((r) => r.url).sort((a, b) => b.score - a.score);
+    const outlets = outletsByDay.get(key);   // coverage count per story, shown as "+N sources"
     const picked = [];
     const recentPubs = [], recentTopics = [];
     // No topic takes more than 40% of a day: one dominant interest (or one huge news day) must
@@ -145,7 +181,7 @@ async function buildFeed(user, tzMin) {
       const exploring = picked.length % EXPLORE_EVERY === EXPLORE_EVERY - 1 && conf > 0.2;
       if (exploring) {
         // A popular story outside the user's current top topics.
-        idx = pool.findIndex((r) => !usedClusters.has(r.cluster_id) && !r.topics.some((t) => topTopics.has(t)) && r.popularityN > 0.3);
+        idx = pool.findIndex((r) => !usedClusters.has(r.cluster_id) && explorable(r));
         explored = idx >= 0;
       }
       if (idx === undefined || idx < 0) {
@@ -185,7 +221,7 @@ function reason(r, followed) {
 
 function present(r, day, dayLabelText, followed) {
   return {
-    id: String(r.id), url: r.url, title: r.title, summary: r.summary, image: r.image,
+    id: String(r.id), url: r.url, title: r.title, summary: r.summary, image: r.image, imageW: r.imageW ?? null,
     publisher: r.publisher, lang: r.lang, topics: r.topics, topicLabel: topicLabel[r.topics[0]] || r.topics[0],
     publishedAt: r.published_at, day, dayLabel: dayLabelText, outlets: r.outlets, reason: reason(r, followed),
     score: +r.score.toFixed(3),

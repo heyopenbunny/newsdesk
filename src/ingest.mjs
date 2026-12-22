@@ -7,6 +7,8 @@ import { q, migrate, toSql, pool } from './db.mjs';
 import { fetchText, parseFeed } from './feed-parse.mjs';
 import { embed } from './embed.mjs';
 import { topicsFor } from './topics.mjs';
+import { articleLang } from './languages.mjs';
+import { probeImageSize, upgradeImageUrl } from './image-size.mjs';
 import { MODEL_FILE } from './ranker-model.mjs';
 import { train } from '../scripts/train-ranker.mjs';
 import { runNotifications } from './notify.mjs';
@@ -49,8 +51,9 @@ async function fetchFeed(feed) {
     const { items } = parseFeed(res.text);
     const cutoff = Date.now() - MAX_AGE_DAYS * 86400e3;
     let added = 0;
-    // Per-article language from the script: several Indian feeds mix Hindi and English items.
-    const langOf = (t) => ((t.match(/[\u0900-\u097F]/g) || []).length > (t.match(/[A-Za-z]/g) || []).length ? 'hi' : 'en');
+    // Per-article language: the feed's, unless the headline is clearly in another script
+    // (several Indian feeds mix English and Hindi items). See src/languages.mjs.
+    const langOf = (t) => articleLang(t, feed.lang);
     for (const it of items) {
       const published = it.publishedAt && it.publishedAt.getTime() > cutoff ? it.publishedAt : it.publishedAt ? null : new Date();
       if (!published) continue;
@@ -82,12 +85,12 @@ export async function fetchAll() {
 export async function embedPending(batch = 32) {
   let total = 0;
   for (;;) {
-    const { rows } = await q(`SELECT id, title, summary FROM articles WHERE embedding IS NULL ORDER BY published_at DESC LIMIT $1`, [batch]);
+    const { rows } = await q(`SELECT id, title, summary, lang FROM articles WHERE embedding IS NULL ORDER BY published_at DESC LIMIT $1`, [batch]);
     if (!rows.length) break;
     const vecs = await embed(rows.map((r) => `${r.title}. ${(r.summary || '').slice(0, 300)}`));
     for (let i = 0; i < rows.length; i++) {
       const v = vecs[i];
-      const topics = await topicsFor(v);
+      const topics = await topicsFor(v, rows[i].lang);
       const near = await q(
         `SELECT id, cluster_id, 1 - (embedding <=> $1) AS sim FROM articles
          WHERE embedding IS NOT NULL AND published_at > now() - interval '3 days' AND id <> $2
@@ -100,6 +103,25 @@ export async function embedPending(batch = 32) {
     if (total % 320 === 0) log(`  embedded ${total}`);
   }
   return total;
+}
+
+// Photo quality: read each new photo's pixel size from its header (first ≤ 64 KB). Where the
+// image service allows it, switch to a sharper version of the same photo first. The feed leaves
+// out photos under 300×170 and only uses ≥ 640px-wide ones for the big lead card.
+export async function probeImages(limit = 600) {
+  const { rows } = await q(`SELECT id, image FROM articles WHERE image IS NOT NULL AND NOT image_checked
+                            AND published_at > now() - interval '7 days' ORDER BY published_at DESC LIMIT $1`, [limit]);
+  const lim = pLimit(16);
+  await Promise.all(rows.map((r) => lim(async () => {
+    let url = r.image, size = await probeImageSize(url);
+    const better = upgradeImageUrl(url);
+    if (better !== url) {
+      const s2 = await probeImageSize(better);
+      if (s2 && (!size || s2.w > size.w)) { url = better; size = s2; }
+    }
+    await q(`UPDATE articles SET image=$2, image_w=$3, image_h=$4, image_checked=true WHERE id=$1`, [r.id, url, size?.w ?? null, size?.h ?? null]);
+  })));
+  return rows.length;
 }
 
 // Popularity = how many outlets cover the story (log) + how much users engaged with it (log).
@@ -127,6 +149,8 @@ export async function cycle() {
   const f = await fetchAll();
   log(`fetched ${f.feeds} feeds, +${f.added} articles, ${f.failed} feeds failing`);
   const e = await embedPending();
+  const im = await probeImages();
+  if (im) log(`photos checked: ${im}`);
   await refreshPopularity();
   const p = await prune();
   log(`embedded ${e}, pruned ${p}, cycle ${((Date.now() - t) / 1000).toFixed(0)}s`);

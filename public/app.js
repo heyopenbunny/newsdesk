@@ -7,6 +7,7 @@ const PREFETCH_FROM_END = 3;          // load the next page when the 3rd-last ca
 const SKELETON_DELAY_MS = 150;        // show placeholders only if the first load is slower than this
 const UNDO_MS = 4000;                 // "Hidden · Undo" window before a hide is sent
 const AUTO_REFRESH_AFTER_MS = 30 * 60e3;
+const REVEAL_MAX_MS = 1200;           // story preview gives way to the real page by this point at the latest
 const IN_APP = navigator.userAgent.includes('Electron');   // desktop popup: stories open in-page
 
 const view = document.getElementById('view');
@@ -169,8 +170,21 @@ function openStory(item, { fromNotification = false } = {}) {
     // No allow-top-navigation: a publisher page can't navigate the app away.
     sandbox: 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox',
   });
+  // Instant preview from the feed's own data (photo, headline, summary) while the publisher's page
+  // loads underneath; it fades away once the page has loaded, or after REVEAL_MAX_MS at most.
+  const img = safeUrl(item.image);
+  const preview = h('div', { class: 'reader-preview', 'aria-hidden': 'true' },
+    img ? h('div', { class: 'pv-img' }, h('img', { src: img, alt: '', referrerpolicy: 'no-referrer' })) : null,
+    h('div', { class: 'pv-body' },
+      h('div', { class: 'pv-meta', text: `${item.publisher || hostOf(url)}${item.publishedAt ? ' · ' + ago(item.publishedAt) : ''}` }),
+      h('h1', { lang: item.lang, text: item.title }),
+      usefulSummary(item) ? h('p', { lang: item.lang, text: item.summary }) : null,
+      h('div', { class: 'pv-loading' }, h('div', { class: 'spinner' }), h('span', { text: 'Opening the full story…' }))));
+  let revealed = false;
+  const reveal = () => { if (revealed) return; revealed = true; frame.classList.add('shown'); preview.classList.add('gone'); setTimeout(() => preview.remove(), 400); };
+  const revealTimer = setTimeout(reveal, REVEAL_MAX_MS);
   let navs = -1;
-  frame.addEventListener('load', () => { navs++; progress.className = 'reader-progress done'; });
+  frame.addEventListener('load', () => { navs++; progress.className = 'reader-progress done'; reveal(); });
   const btn = (icon, label, fn) => h('button', { class: 'icon-btn', 'aria-label': label, title: label, onclick: fn }, svg(icon, 22));
   const el = h('div', { class: 'reader', role: 'dialog', 'aria-modal': 'true', 'aria-label': item.title, tabindex: '-1' },
     h('div', { class: 'reader-bar' },
@@ -180,25 +194,29 @@ function openStory(item, { fromNotification = false } = {}) {
       btn(ICON.close, 'Back to feed (Esc)', () => closeStory(true)),
       progress,
     ),
-    frame,
+    h('div', { class: 'reader-body' }, frame, preview),
   );
   readerRoot.replaceChildren(el);
-  reader = { el, id: item.id, ms: 0, last: performance.now(), returnFocus: document.activeElement };
+  document.title = 'Newsdesk — reading';
+  reader = { el, id: item.id, ms: 0, last: performance.now(), returnFocus: document.activeElement, revealTimer };
   reader.timer = setInterval(tickReader, 1000);
   el.focus({ preventScroll: true });   // keyboard users land in the reader; no ring on a button
 }
 function tickReader() {
   if (!reader) return;
   const now = performance.now();
-  if (document.visibilityState === 'visible' && document.hasFocus()) reader.ms += now - reader.last;
+  // A top-level story view takes keyboard focus from this page, so there only visibility counts.
+  if (document.visibilityState === 'visible' && (reader.native || document.hasFocus())) reader.ms += now - reader.last;
   reader.last = now;
 }
 function closeStory(animate = true) {
   if (!reader) return;
   tickReader();
   clearInterval(reader.timer);
+  clearTimeout(reader.revealTimer);
   const r = reader;
   reader = null;
+  document.title = 'Newsdesk';     // tells the desktop app to remove a top-level story view
   track('dwell', r.id, Math.min(600, r.ms / 1000));
   flush();
   covered = false;
@@ -206,6 +224,7 @@ function closeStory(animate = true) {
   if (animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
     r.el.classList.add('closing');
     r.el.addEventListener('animationend', () => r.el.remove(), { once: true });
+    setTimeout(() => r.el.remove(), 300);   // animations can be paused (window in the background)
   } else r.el.remove();
   if (r.returnFocus?.isConnected) r.returnFocus.focus({ preventScroll: true });
 }
@@ -215,6 +234,15 @@ addEventListener('nd:open-story', (e) => {                        // a desktop n
   const d = e.detail || {};
   if (/^\d+$/.test(String(d.articleId)) && safeUrl(d.url)) openStory({ id: String(d.articleId), url: d.url, title: d.title || '', publisher: d.publisher || hostOf(d.url), lang: d.lang }, { fromNotification: true });
 });
+// The app opened the story as a top-level page under our reader bar (the site refuses to run
+// embedded). Keep the bar; drop our frame and preview; keep counting reading time.
+addEventListener('nd:story-native', () => {
+  if (!reader) return;
+  reader.native = true;
+  reader.el.querySelector('.reader-body').replaceChildren();
+  reader.el.querySelector('.reader-progress').className = 'reader-progress done';
+});
+addEventListener('nd:close-story', () => closeStory(true));
 addEventListener('nd:shown', (e) => {                              // popup shown again
   if (feed && !reader && (e.detail?.hiddenMs || 0) > AUTO_REFRESH_AFTER_MS && scrollY < 200) refreshFeed({ quiet: true });
 });
@@ -277,6 +305,16 @@ function openMenu(item, cardEl, opener) {
 
 // ───────── feed ─────────
 let feed = null;
+// Pressing on a card starts connecting to the publisher (DNS + TLS) before the click completes.
+const warmed = new Set();
+function warmUp(e) {
+  if (!IN_APP) return;
+  let origin;
+  try { origin = new URL(e.currentTarget.href).origin; } catch { return; }
+  if (warmed.has(origin)) return;
+  warmed.add(origin);
+  document.head.append(h('link', { rel: 'preconnect', href: origin }));
+}
 // Many feeds send the headline again as the summary; show a summary only if it adds something.
 const norm = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 function usefulSummary(item) {
@@ -308,7 +346,12 @@ function card(item, lead) {
     showOutlets ? h('span', { class: 'ic', title: `Also covered by ${item.outlets - 1} more ${item.outlets === 2 ? 'source' : 'sources'}`, 'aria-label': `${item.outlets - 1} more sources` }, svg(ICON.layers, 12), String(item.outlets - 1)) : null);
   const image = h('img', {
     src: img, alt: '', loading: lead ? 'eager' : 'lazy', decoding: 'async', referrerpolicy: 'no-referrer',
-    onload: (e) => e.target.classList.add('loaded'),
+    // Photos the server couldn't measure are checked here: a blurry one drops its story too.
+    onload: (e) => {
+      const im = e.target;
+      if (im.naturalWidth < MIN_W || im.naturalHeight < MIN_H) { if (visibleSince.has(item.id)) settleCard(item.id); impressionObserver.unobserve(el); el.remove(); return; }
+      im.classList.add('loaded');
+    },
     // A story whose photo won't load is dropped, like stories without one.
     onerror: () => { if (visibleSince.has(item.id)) settleCard(item.id); impressionObserver.unobserve(el); el.remove(); },
   });
@@ -316,11 +359,11 @@ function card(item, lead) {
   const explore = item.reason === 'Something new for you';
   const el = h('article', { class: `card ${lead ? 'lead' : 'row'}`, 'data-id': item.id },
     lead
-      ? h('a', { class: 'card-link', href: url, target: '_blank', rel: 'noopener noreferrer', onclick: onClick },
+      ? h('a', { class: 'card-link', href: url, target: '_blank', rel: 'noopener noreferrer', onclick: onClick, onpointerdown: warmUp },
           h('div', { class: 'img-wrap' }, image,
             h('div', { class: 'overlay' }, h('span', { class: 'pub', text: item.publisher }), when())),
           h('div', { class: 'body' }, title, usefulSummary(item) ? h('p', { class: 'summary', lang: item.lang, text: item.summary }) : null))
-      : h('a', { class: 'card-link', href: url, target: '_blank', rel: 'noopener noreferrer', onclick: onClick },
+      : h('a', { class: 'card-link', href: url, target: '_blank', rel: 'noopener noreferrer', onclick: onClick, onpointerdown: warmUp },
           h('div', { class: 'text' },
             h('div', { class: 'meta' }, h('span', { class: 'pub', text: item.publisher }), when()),
             title),
@@ -348,14 +391,25 @@ function stateView(icon, title, text, buttons) {
 }
 
 // Add a page of items: day headings, lead card for each new day, skip anything already shown.
+// The lead needs a sharp photo (≥ 640px wide, measured at ingest); if the day's first story's photo
+// isn't, one of the next two that is takes the lead spot.
+const LEAD_MIN_W = 640, MIN_W = 300, MIN_H = 170;
+const leadable = (it) => (it.imageW || 0) >= LEAD_MIN_W;
 function renderItems(items) {
+  items = [...items];
+  for (let i = 0; i < items.length; i++) {
+    const newDay = items[i].day !== (i ? items[i - 1].day : feed.lastDay);
+    if (!newDay || leadable(items[i])) continue;
+    const j = [i + 1, i + 2].find((k) => items[k] && items[k].day === items[i].day && leadable(items[k]));
+    if (j) items.splice(i, 0, items.splice(j, 1)[0]);
+  }
   const frag = document.createDocumentFragment();
   for (const item of items) {
     if (feed.ids.has(item.id) || !safeUrl(item.image)) continue;
     feed.ids.add(item.id);
     const newDay = item.day !== feed.lastDay;
     if (newDay) { feed.lastDay = item.day; frag.append(h('h2', { class: 'day', text: item.dayLabel })); }
-    frag.append(card(item, newDay));
+    frag.append(card(item, newDay && leadable(item)));
     feed.count++;
   }
   feed.list.append(frag);
@@ -548,16 +602,63 @@ async function refreshPush() {
 }
 
 // ───────── onboarding ─────────
+// Topic tiles: icon + English name + Hindi name. The action bar stays pinned at the bottom so
+// "Show my feed" is always in reach, with a live count.
+const TOPIC_ICON = {
+  'india-politics': '🏛️', world: '🌍', 'us-politics': '🇺🇸', business: '💼', markets: '📈', tech: '💻', ai: '🤖',
+  science: '🔭', health: '🩺', environment: '🌱', cricket: '🏏', football: '⚽', sports: '🏅', bollywood: '🎬',
+  entertainment: '📺', gaming: '🎮', auto: '🚗', crime: '⚖️', states: '🏙️', education: '🎓', religion: '🛕', lifestyle: '🍽️',
+};
+const CHECK = `<path ${STROKE} d="M5 12.5l4.5 4.5L19 7.5"/>`;
+// Language grid: native name, English name underneath. Used by onboarding and the interests page.
+function languageGrid(languages, selected, onChange) {
+  return h('div', { class: 'langs' }, languages.map((l) => {
+    const b = h('button', { class: 'lang', 'aria-pressed': String(selected.has(l.id)), lang: l.id, title: `${l.name} · ${l.feeds} sources` },
+      h('span', { class: 'tick' }, svg(CHECK, 14)),
+      h('span', { class: 'names' }, h('span', { class: 'native', text: l.native }), l.native !== l.name ? h('span', { class: 'en', lang: 'en', text: l.name }) : null));
+    b.onclick = () => {
+      if (selected.has(l.id) && selected.size === 1) { toast('Keep at least one language'); return; }
+      selected.has(l.id) ? selected.delete(l.id) : selected.add(l.id);
+      b.setAttribute('aria-pressed', String(selected.has(l.id)));
+      onChange?.();
+    };
+    return b;
+  }));
+}
+// First-run default: languages from the browser's settings that we have feeds for; else English + Hindi.
+function defaultLangs(languages) {
+  const have = new Set(languages.map((l) => l.id));
+  const fromBrowser = (navigator.languages || []).map((x) => x.slice(0, 2).toLowerCase()).filter((x) => have.has(x));
+  return new Set(fromBrowser.length ? [...new Set(['en', ...fromBrowser])] : ['en', 'hi'].filter((x) => have.has(x)));
+}
+
 async function showOnboarding() {
   feed = null;
-  const topics = await api('/api/topics');
-  const langs = new Set(['en', 'hi']);
+  const [topics, languages] = await Promise.all([api('/api/topics'), api('/api/languages')]);
+  const langs = defaultLangs(languages);
   const followed = new Set();
-  const go = h('button', { class: 'btn primary', disabled: true, text: 'Show my feed' });
-  const toggle = (set, key, btn, after) => () => { set.has(key) ? set.delete(key) : set.add(key); btn.setAttribute('aria-pressed', String(set.has(key))); after?.(); };
-  const update = () => { go.disabled = followed.size < 3 || !langs.size; go.textContent = followed.size < 3 ? `Pick ${3 - followed.size} more` : 'Show my feed'; };
-  const langChip = (key, label) => { const b = h('button', { class: 'chip', 'aria-pressed': 'true', text: label }); b.onclick = toggle(langs, key, b, update); return b; };
-  const topicChip = (t) => { const b = h('button', { class: 'chip', 'aria-pressed': 'false', text: `${t.label} · ${t.hi}` }); b.onclick = toggle(followed, t.id, b, update); return b; };
+  const MIN = 3;
+  const go = h('button', { class: 'btn primary', disabled: true });
+  const count = h('span', { class: 'count' });
+  const update = () => {
+    const n = followed.size;
+    go.disabled = n < MIN || !langs.size;
+    go.textContent = !langs.size ? 'Pick a language' : n < MIN ? `Pick ${MIN - n} more` : 'Show my feed';
+    count.textContent = `${n} picked`;
+  };
+  const toggle = (set, key, el) => () => {
+    set.has(key) ? set.delete(key) : set.add(key);
+    el.setAttribute('aria-pressed', String(set.has(key)));
+    update();
+  };
+  const tile = (t) => {
+    const b = h('button', { class: 'tile', 'aria-pressed': 'false' },
+      h('span', { class: 'emoji', 'aria-hidden': 'true', text: TOPIC_ICON[t.id] || '📰' }),
+      h('span', { class: 'names' }, h('span', { class: 'en', text: t.label }), h('span', { class: 'hi', lang: 'hi', text: t.hi })),
+      h('span', { class: 'tick' }, svg(CHECK, 16)));
+    b.onclick = toggle(followed, t.id, b);
+    return b;
+  };
   go.onclick = async () => {
     go.disabled = true;
     try {
@@ -565,27 +666,36 @@ async function showOnboarding() {
       userId = r.id;
       localStorage.setItem('nd.user', userId);
       route();
-    } catch { go.disabled = false; toast("Couldn't create your feed. Is Newsdesk running?"); }
+    } catch { update(); toast("Couldn't create your feed. Is Newsdesk running?"); }
   };
   update();
-  view.replaceChildren(h('section', { class: 'panel' },
-    h('h1', { text: 'Your news, your way' }),
-    h('p', { text: 'Pick a few topics to start. The feed learns from what you read and how long you spend on it.' }),
-    h('h2', { text: 'Languages' }), h('div', { class: 'chips' }, langChip('en', 'English'), langChip('hi', 'हिन्दी')),
-    h('h2', { text: 'Topics — pick at least 3' }), h('div', { class: 'chips' }, topics.map(topicChip)),
-    go,
-    (await getAuthConfig()).googleClientId
-      ? h('div', { class: 'btn-row', style: 'justify-content:center' }, h('button', { class: 'btn', text: 'Already have an account? Sign in with Google', onclick: startSignIn }))
-      : null,
-  ));
+  const signIn = (await getAuthConfig()).googleClientId
+    ? h('button', { class: 'link', text: 'Already have an account? Sign in', onclick: startSignIn }) : null;
+  view.replaceChildren(
+    h('section', { class: 'onboard' },
+      h('div', { class: 'welcome' },
+        h('img', { src: '/logo.svg', alt: '', width: 56, height: 56 }),
+        h('h1', { text: 'Welcome to Newsdesk' }),
+        h('p', { text: 'Pick what you like. Your feed learns from what you read — and how long you read it.' })),
+      h('h2', { text: 'Languages' }),
+      languageGrid(languages, langs, update),
+      h('h2', {}, 'Topics ', h('span', { class: 'sub', text: `· pick at least ${MIN}` })),
+      h('div', { class: 'tiles' }, topics.map(tile)),
+      signIn),
+    h('div', { class: 'actionbar' }, count, go));
 }
 
 // ───────── "your interests" page ─────────
 async function showMe() {
   flush();
   feed = null;
-  const me = await api(`/api/users/${userId}`);
-  const cfg = await getAuthConfig();
+  const [me, cfg, languages] = await Promise.all([api(`/api/users/${userId}`), getAuthConfig(), api('/api/languages')]);
+  const myLangs = new Set(me.langs);
+  let langSave;
+  const saveLangs = () => {
+    clearTimeout(langSave);
+    langSave = setTimeout(async () => { await api(`/api/users/${userId}`, { method: 'PATCH', body: { langs: [...myLangs] } }); toast('Languages updated'); }, 600);
+  };
   const max = Math.max(1, ...me.profile.topTopics.map((t) => Math.abs(t.score)));
   const rows = (list, label) => list.length
     ? list.map((t) => h('div', { class: 'row-item' },
@@ -607,6 +717,9 @@ async function showMe() {
     hidden.length ? h('div', {},
       h('h2', { text: 'Hidden' }), h('p', { class: 'note', text: hidden.join(', ') }),
       h('div', { class: 'btn-row' }, h('button', { class: 'btn', text: 'Unhide all', onclick: async () => { await api(`/api/users/${userId}`, { method: 'PATCH', body: { unhide: true } }); toast('Everything is visible again'); showMe(); } }))) : null,
+
+    h('h2', { text: 'Languages' }),
+    languageGrid(languages, myLangs, saveLangs),
 
     h('h2', { text: 'Notifications' }),
     h('p', { class: 'note', text: `Up to 4 a day (${me.notify.slots.join(', ')}), only for a fresh story we're confident you'll like. Ignored ones make us pickier.` }),

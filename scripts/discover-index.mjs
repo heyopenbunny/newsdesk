@@ -3,6 +3,7 @@
 //   node scripts/discover-index.mjs <lang> <url> [<url> ...]  > found.json
 import pLimit from 'p-limit';
 import { fetchText, parseFeed } from '../src/feed-parse.mjs';
+import { articleLang } from '../src/languages.mjs';
 
 const [lang, ...pages] = process.argv.slice(2);
 const DAY = 86400e3;
@@ -40,10 +41,12 @@ for (const page of pages) {
       const f = parseFeed(r.text);
       const dates = f.items.map((i) => i.publishedAt?.getTime()).filter(Boolean);
       const newest = dates.length ? Math.max(...dates) : 0;
-      const titles = f.items.map((i) => i.title).join(' ');
-      const hi = (titles.match(/[\u0900-\u097F]/g) || []).length > (titles.match(/[A-Za-z]/g) || []).length;
+      // Majority language of the headlines, judged against the requested language.
+      const votes = {};
+      for (const it of f.items) { const l = articleLang(it.title, lang || 'en'); votes[l] = (votes[l] || 0) + 1; }
+      const detected = Object.entries(votes).sort((a, b) => b[1] - a[1])[0]?.[0];
       if (!f.items.length || Date.now() - newest > 3 * DAY) return null;
-      return { host, url, title: f.title, lang: hi ? 'hi' : 'en', items: f.items.length, items48h: dates.filter((d) => Date.now() - d < 2 * DAY).length, imgs: f.items.filter((i) => i.image).length };
+      return { host, url, title: f.title, lang: detected, items: f.items.length, items48h: dates.filter((d) => Date.now() - d < 2 * DAY).length, imgs: f.items.filter((i) => i.image).length };
     } catch { return null; }
   })));
   const ok = rows.filter(Boolean).filter((r) => !lang || r.lang === lang);

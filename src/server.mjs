@@ -8,12 +8,13 @@ import { q, migrate } from './db.mjs';
 import { applyEvents, loadProfile, resetProfile } from './profile.mjs';
 import { feedPage } from './rank.mjs';
 import { TOPICS, TOPIC_IDS } from './topics.mjs';
+import { LANGUAGES, LANG_IDS } from './languages.mjs';
 import { authUser, registerAuthRoutes } from './auth.mjs';
 import { vapidKeys, markOpened, SLOTS } from './notify.mjs';
 
 const PORT = Number(process.env.PORT || 4600);
 const EVENT_TYPES = new Set(['impression', 'click', 'dwell', 'like', 'dislike', 'save', 'share', 'hide_source', 'hide_topic']);
-const LANGS = new Set(['en', 'hi']);
+const LANGS = new Set(LANG_IDS);
 
 const app = Fastify({ logger: { level: 'warn' }, bodyLimit: 256 * 1024 });
 await migrate();
@@ -25,6 +26,13 @@ registerAuthRoutes(app);
 app.get('/login', (_req, reply) => reply.sendFile('login.html'));
 const cleanLangs = (l) => { const v = (Array.isArray(l) ? l : []).filter((x) => LANGS.has(x)); return v.length ? v : ['en', 'hi']; };
 const cleanTopics = (t) => (Array.isArray(t) ? t : []).filter((x) => TOPIC_IDS.includes(x)).slice(0, 30);
+
+// Languages that actually have feeds, with how many — the app only offers these.
+app.get('/api/languages', async () => {
+  const { rows } = await q(`SELECT lang, count(*)::int AS feeds FROM feeds WHERE active GROUP BY lang`);
+  const n = Object.fromEntries(rows.map((r) => [r.lang, r.feeds]));
+  return LANGUAGES.filter((l) => n[l.id]).map(({ id, name, native }) => ({ id, name, native, feeds: n[id] }));
+});
 
 app.get('/api/topics', async () => TOPICS.map(({ id, label, hi }) => ({ id, label, hi })));
 

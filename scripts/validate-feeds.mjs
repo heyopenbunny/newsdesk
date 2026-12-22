@@ -7,25 +7,29 @@ import path from 'node:path';
 import pLimit from 'p-limit';
 import { candidates as curated } from '../feeds/candidates.mjs';
 import { discovered as discoveredHi } from '../feeds/discovered-hi.mjs';
+import { candidatesIntl } from '../feeds/candidates-intl.mjs';
+import { articleLang, LANG_IDS } from '../src/languages.mjs';
 import { fetchText, parseFeed, discoverFeeds } from '../src/feed-parse.mjs';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
-const LIMIT = Number(process.argv[process.argv.indexOf('--limit') + 1]) || 200;
+// Per-language targets: English and Hindi as before; up to 8 feeds for every other language.
+const TARGETS = { en: 140, hi: 60 };
+const OTHER_TARGET = 8;
 const PER_PUBLISHER_CAP = 6;      // keeps one big publisher from filling the list
-const HINDI_TARGET = 60;          // Hindi share of the 200, if that many qualify
 const DAY = 86400e3;
 // Curated first: on a duplicate URL the hand-written row (better publisher/category) wins.
-const candidates = [...curated, ...discoveredHi.filter((d) => !curated.some((c) => c.url === d.url))];
+const candidates = [...curated, ...candidatesIntl, ...discoveredHi.filter((d) => !curated.some((c) => c.url === d.url))];
 
-async function probe(url) {
+async function probe(url, declaredLang) {
   const res = await fetchText(url);
   const feed = parseFeed(res.text);
   const now = Date.now();
   const dates = feed.items.map((i) => i.publishedAt?.getTime()).filter(Boolean);
   const newest = dates.length ? Math.max(...dates) : null;
-  const titles = feed.items.map((i) => i.title).join(' ');
-  const deva = (titles.match(/[\u0900-\u097F]/g) || []).length;
-  const latin = (titles.match(/[A-Za-z]/g) || []).length;
+  // Language actually used by the majority of headlines (same rule as ingest).
+  const votes = {};
+  for (const it of feed.items) { const l = articleLang(it.title, declaredLang); votes[l] = (votes[l] || 0) + 1; }
+  const detectedLang = Object.entries(votes).sort((a, b) => b[1] - a[1])[0]?.[0] || declaredLang;
   return {
     finalUrl: res.url,
     title: feed.title,
@@ -35,7 +39,7 @@ async function probe(url) {
     items48h: dates.filter((d) => now - d < 2 * DAY).length,
     imageRatio: feed.items.length ? +(feed.items.filter((i) => i.image).length / feed.items.length).toFixed(2) : 0,
     summaryRatio: feed.items.length ? +(feed.items.filter((i) => (i.summary || '').length > 40).length / feed.items.length).toFixed(2) : 0,
-    detectedLang: deva > latin ? 'hi' : 'en',
+    detectedLang,
   };
 }
 
@@ -52,7 +56,7 @@ function score(r) {
 async function validate(c) {
   const out = { ...c, status: 'dead', error: null, discovered: false };
   try {
-    const r = await probe(c.url);
+    const r = await probe(c.url, c.lang);
     Object.assign(out, r, { status: fresh(r) ? 'ok' : 'stale' });
   } catch (e) {
     out.error = e.message;
@@ -64,7 +68,7 @@ async function validate(c) {
       let best = null;
       for (const url of found.slice(0, 6)) {
         try {
-          const r = await probe(url);
+          const r = await probe(url, c.lang);
           if (fresh(r) && (!best || score(r) > score(best))) best = { ...r, url };
         } catch {}
       }
@@ -108,9 +112,8 @@ function pick(pool, n) {
   }
   return chosen;
 }
-const hindi = pick(ok.filter((r) => r.lang === 'hi'), HINDI_TARGET);
-const english = pick(ok.filter((r) => r.lang === 'en'), LIMIT - hindi.length);
-const selected = [...english, ...hindi].sort((a, b) => b.score - a.score).slice(0, LIMIT);
+const selected = LANG_IDS.flatMap((l) => pick(ok.filter((r) => r.lang === l), TARGETS[l] ?? OTHER_TARGET))
+  .sort((a, b) => b.score - a.score);
 
 const feeds = selected.map((r, i) => ({
   rank: i + 1,

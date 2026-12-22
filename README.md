@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>A personal news feed that learns from what you read — and how long you read it.</b><br>
-  200 English and Hindi sources · one card per story · self-hosted · no tracking, no paid APIs
+  270 trusted sources in 16 languages · one card per story · self-hosted · no tracking, no paid APIs
 </p>
 
 <p align="center">
@@ -44,8 +44,10 @@ ranks by **reading**: a story you open and leave after five seconds counts *agai
 stories, and one you read for two minutes counts strongly for them. It runs on your own machine,
 keeps your history in your own database, and explains every card it shows you.
 
-It was built for readers who follow news in **both English and Hindi**. Coverage of the same event
-in either language is recognised as one story, so your feed doesn't repeat itself across languages.
+It was built for readers who follow news in **more than one language**: English, Hindi, Bengali, Tamil,
+Telugu, Marathi, Gujarati, Punjabi, Malayalam, Kannada, Urdu, Spanish, French, German, Portuguese
+and Arabic. Coverage of the same event in any of them is recognised as one story, so your feed
+doesn't repeat itself across languages.
 
 ## Features
 
@@ -54,6 +56,10 @@ in either language is recognised as one story, so your feed doesn't repeat itsel
   themselves as you scroll; there is no "Load more" button.
 - **One card per story** — "+12 sources" instead of the same headline twelve times, across
   outlets *and* languages.
+- **Only sharp photos** — stories without a photo, or with a blurry thumbnail, are left out; the big
+  lead card only uses photos at least 640px wide.
+- **Fast, clean reading** in the desktop popup — stories open instantly with a preview, ads and
+  trackers are blocked, and sites that refuse to be embedded open as a normal page.
 - **Every card says why** — "Because you read about Cricket", "You often read The Hindu",
   "Top story · 9 sources", "Something new for you".
 - **Quick feedback** — like, save, share, *not interested*, hide a topic, hide a publisher.
@@ -132,7 +138,7 @@ Installed by the `.deb`, or from source with `desktop/install.sh`.
 
 ```mermaid
 flowchart LR
-    F[200 RSS feeds] -->|every 10 min| I[Ingest]
+    F[270 RSS feeds] -->|every 10 min| I[Ingest]
     I --> P["Process<br/>embed · topics · story groups"]
     P --> DB[(PostgreSQL<br/>+ pgvector)]
     U[Web app · desktop popup] -->|reads · reading time · likes · hides| E[Events]
@@ -147,10 +153,11 @@ flowchart LR
     N -->|≤ 4 a day| U
 ```
 
-1. **Feeds.** `feeds/candidates.mjs` (curated) and `feeds/discovered-hi.mjs` (found on Hindi
-   publishers' RSS index pages). `npm run feeds:validate` fetches every candidate, rescues dead
-   URLs through homepage autodiscovery, and keeps the best 200: at most 6 per publisher,
-   different sections first, 60 in Hindi. `feeds/report.md` lists every candidate's status.
+1. **Feeds.** `feeds/candidates.mjs` (English/Hindi), `feeds/candidates-intl.mjs` (BBC World Service,
+   DW, France 24 and leading national papers in 14 more languages) and `feeds/discovered-hi.mjs`.
+   `npm run feeds:validate` fetches every candidate, rescues dead URLs through homepage
+   autodiscovery, and keeps the best: 140 English, 60 Hindi, up to 8 for each other language, at
+   most 6 per publisher, different sections first. `feeds/report.md` lists every candidate's status.
 2. **Ingest** (`src/ingest.mjs`). Conditional GETs every 10 minutes, tracking parameters
    stripped, language detected per article from its script.
 3. **Process.** Each article is embedded with
@@ -201,7 +208,7 @@ from the desktop popup. Reading done before signing in is kept.
 ```
 src/            server, ingest worker, ranking, profiles, notifications, sign-in
 public/         web app (plain HTML/CSS/JS, no build step) and service worker
-feeds/          feed candidates, the validated 200, validation report
+feeds/          feed candidates, the validated list, validation report
 scripts/        feed validation, ranker training, simulators, database setup
 desktop/        Electron popup and GNOME Shell extension
 packaging/      .deb build script
@@ -213,7 +220,7 @@ assets/         logo, social preview, screenshots
 | Task | Command |
 |---|---|
 | One fetch + embed pass | `npm run ingest:once` |
-| Re-validate and re-pick the 200 feeds | `npm run feeds:validate` |
+| Re-validate and re-pick the feeds | `npm run feeds:validate` |
 | Re-label topics after editing `src/topics.mjs` | `node scripts/relabel-topics.mjs` |
 | Simulate a reader and watch the feed adapt | `node scripts/simulate.mjs` |
 | Generate test data and train the ranker | `node scripts/simulate-many.mjs && npm run train` |

@@ -6,7 +6,7 @@
 // process lets publisher pages render inside that reader (drops X-Frame-Options / CSP
 // frame-ancestors for frames in this window only) and relays: popup hidden → `nd:hidden`,
 // popup shown again → `nd:shown`, desktop notification clicked → `nd:open-story`.
-const { app, BrowserWindow, Tray, Menu, Notification, globalShortcut, shell, screen } = require('electron');
+const { app, BrowserWindow, WebContentsView, webFrameMain, Tray, Menu, Notification, globalShortcut, shell, screen } = require('electron');
 const { spawn } = require('child_process');
 const net = require('net');
 const path = require('path');
@@ -98,6 +98,10 @@ function createWindow() {
   });
   win.setMenu(null);
   allowFraming(win.webContents.session);
+  watchStoryFrames();
+  // The page's title says whether a story is open; when it isn't, drop any top-level story view.
+  win.webContents.on('page-title-updated', (_e, title) => { if (!/reading/.test(title)) closeTopLevel(); });
+  win.on('resize', layoutStoryView);
   win.loadURL(HOME);
   if (!process.argv.includes('--hidden')) win.once('ready-to-show', show);
 
@@ -146,15 +150,102 @@ const page = (name, detail) => win?.webContents
   .executeJavaScript(`window.dispatchEvent(new CustomEvent(${JSON.stringify(name)}, { detail: ${JSON.stringify(detail ?? null)} }))`)
   .catch(() => {});
 
+// Ads and trackers inside story pages are what makes opening a story slow and jerky (measured:
+// up to 205 requests and 76 ad/tracking frames, each its own renderer process, for one story).
+// Block the well-known ones in this window's session. Chromium only calls into this process for
+// requests matching these patterns, so the check costs nothing for anything else.
+const BLOCKED = [
+  'doubleclick.net', 'googlesyndication.com', 'googleadservices.com', 'google-analytics.com', 'googletagmanager.com',
+  'googletagservices.com', 'adservice.google.com', 'imasdk.googleapis.com', 'pagead2.googlesyndication.com',
+  'criteo.com', 'criteo.net', 'taboola.com', 'outbrain.com', 'amazon-adsystem.com', 'adnxs.com', 'openx.net',
+  'pubmatic.com', 'rubiconproject.com', 'casalemedia.com', 'indexww.com', 'scorecardresearch.com', 'quantserve.com',
+  'quantcount.com', 'moatads.com', 'chartbeat.com', 'chartbeat.net', 'hotjar.com', 'connect.facebook.net',
+  'ads-twitter.com', 'analytics.twitter.com', 'bidswitch.net', '3lift.com', 'sharethrough.com', 'teads.tv',
+  'yieldmo.com', 'adsrvr.org', 'smartadserver.com', 'lijit.com', 'sovrn.com', 'media.net', 'contextweb.com',
+  'gumgum.com', 'spotxchange.com', 'springserve.com', 'adform.net', 'mc.yandex.ru', 'izooto.com', 'onesignal.com',
+  'pushengage.com', 'vdo.ai', 'colombiaonline.com', 'clmbtech.com', 'adsafeprotected.com', 'doubleverify.com',
+  'permutive.com', 'permutive.app', 'liadm.com', 'demdex.net', 'everesttech.net', 'krxd.net', 'bluekai.com',
+  'exelator.com', 'rlcdn.com', 'agkn.com', 'mathtag.com', 'tapad.com', 'crwdcntrl.net', 'zemanta.com', 'mgid.com',
+  'revcontent.com', 'nativo.com', 'primis.tech', 'connatix.com', 'clarity.ms', 'bam.nr-data.net', 'inmobi.com',
+  'vidoomy.com', 'unrulymedia.com', 'playwire.com', 'adpushup.com', 'adsco.re', 'scripts.mediavine.com',
+  'browsi.com', 'cdn.digitru.st', 'id5-sync.com', 'sharedid.org', 'adlightning.com', 'confiant-integrations.net',
+  'flashtalking.com', 'serving-sys.com', 'eyeota.net', 'ipredictive.com', 'w55c.net', 'dotomi.com', 'innovid.com',
+];
+const BLOCK_PATTERNS = BLOCKED.flatMap((d) => [`*://${d}/*`, `*://*.${d}/*`]);
+
+function sameSiteNone(cookie) {
+  const parts = cookie.split(';').map((p) => p.trim()).filter((p) => !/^samesite=/i.test(p));
+  if (!parts.some((p) => /^secure$/i.test(p))) parts.push('Secure');
+  parts.push('SameSite=None');
+  return parts.join('; ');
+}
+
+// Story pages that refuse to work in a frame (bot challenges, hard blocks): tell the page, which
+// shows "Open in browser" instead of a broken screen.
+const BLOCK_PAGE = /checking your browser|just a moment|attention required|access denied|enable (?:javascript and )?cookies|verify you are (?:a )?human|are you a robot|request blocked|unusual traffic/i;
+function watchStoryFrames() {
+  win.webContents.on('did-frame-finish-load', async (_e, isMain, pid, routingId) => {
+    if (isMain) return;
+    try {
+      const frame = webFrameMain.fromId(pid, routingId);
+      if (!frame || frame.parent !== win.webContents.mainFrame) return;   // only the story frame itself
+      const text = await frame.executeJavaScript(`(document.title + ' ' + (document.body?.innerText || '').slice(0, 400))`);
+      if (BLOCK_PAGE.test(text) && String(text).length < 600) openTopLevel(frame.url);
+    } catch {}
+  });
+}
+
+// Some sites only refuse because they're embedded (bot checks look for a top-level page with
+// first-party cookies — the same site opens fine in Chrome). For those, load the story as a real
+// top-level page in a view covering just the reader body, under the page's own reader bar. Only
+// part of the window is covered, so the feed page never goes hidden (no flicker). The page
+// signals that the reader closed by changing its title back from "Newsdesk — reading".
+const READER_BAR_H = 56;
+let storyView = null;
+function layoutStoryView() {
+  if (!storyView) return;
+  const [w, h] = win.getContentSize();
+  storyView.setBounds({ x: 0, y: READER_BAR_H, width: w, height: Math.max(0, h - READER_BAR_H) });
+}
+function openTopLevel(url) {
+  if (!/^https?:/.test(url)) return;
+  closeTopLevel();
+  storyView = new WebContentsView({ webPreferences: { partition: 'persist:newsdesk', sandbox: true, contextIsolation: true, nodeIntegration: false } });
+  storyView.setBackgroundColor('#ffffff');
+  const wc = storyView.webContents;
+  wc.setUserAgent(MOBILE_UA);
+  wc.setWindowOpenHandler(({ url: u }) => { if (/^https?:/.test(u)) wc.loadURL(u); return { action: 'deny' }; });
+  wc.on('before-input-event', (e, i) => {
+    if (i.type === 'keyDown' && i.key === 'Escape') { page('nd:close-story'); e.preventDefault(); }
+    else if (i.type === 'keyDown' && i.alt && i.key === 'ArrowLeft') { if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack(); else page('nd:close-story'); e.preventDefault(); }
+  });
+  wc.loadURL(url);
+  win.contentView.addChildView(storyView);
+  layoutStoryView();
+  page('nd:story-native', { url });
+}
+function closeTopLevel() {
+  if (!storyView) return;
+  win.contentView.removeChildView(storyView);
+  storyView.webContents.close();
+  storyView = null;
+}
+
 // Let publisher pages render in the in-page reader: for sub-frames of this window only, drop the
 // headers that forbid framing, and ask for the phone layout (the reader is phone-sized). The
 // iframe is sandboxed without allow-top-navigation, so a page can't navigate the app away.
 function allowFraming(ses) {
   ses.webRequest.onHeadersReceived((d, cb) => {
-    if (d.resourceType !== 'subFrame') return cb({});
+    const isApp = d.url.startsWith(HOME_ORIGIN);
+    const cookies = !isApp && /^https:/.test(d.url);
+    if (d.resourceType !== 'subFrame' && !cookies) return cb({});
     const headers = {};
     for (const [k, v] of Object.entries(d.responseHeaders || {})) {
       const key = k.toLowerCase();
+      // Story pages run inside the app's page, i.e. cross-site: cookies without SameSite=None
+      // aren't sent back, so bot checks ("needs cookies") loop. Mark them usable in a frame.
+      if (key === 'set-cookie' && cookies) { headers[k] = v.map(sameSiteNone); continue; }
+      if (d.resourceType !== 'subFrame') { headers[k] = v; continue; }
       if (key === 'x-frame-options') continue;
       if (key === 'content-security-policy') {
         headers[k] = v.map((p) => p.split(';').filter((x) => !/^\s*frame-ancestors\b/i.test(x)).join(';'));
@@ -164,6 +255,7 @@ function allowFraming(ses) {
     }
     cb({ responseHeaders: headers });
   });
+  ses.webRequest.onBeforeRequest({ urls: BLOCK_PATTERNS }, (_d, cb) => cb({ cancel: true }));
   ses.webRequest.onBeforeSendHeaders((d, cb) => {
     if (d.resourceType === 'subFrame') d.requestHeaders['User-Agent'] = MOBILE_UA;
     cb({ requestHeaders: d.requestHeaders });

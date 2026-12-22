@@ -141,3 +141,11 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
   created_at  timestamptz NOT NULL DEFAULT now(),
   last_ok_at  timestamptz
 );
+
+-- ───────── Photo quality ─────────
+-- Pixel size read from the image header at ingest (src/image-size.mjs). NULL = couldn't be read
+-- (the browser checks those itself).
+ALTER TABLE articles ADD COLUMN IF NOT EXISTS image_w int;
+ALTER TABLE articles ADD COLUMN IF NOT EXISTS image_h int;
+ALTER TABLE articles ADD COLUMN IF NOT EXISTS image_checked boolean NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS articles_image_unchecked_idx ON articles (id) WHERE image IS NOT NULL AND NOT image_checked;
