@@ -1,112 +1,269 @@
-# Newsdesk
+<p align="center">
+  <img src="assets/logo.svg" width="112" height="112" alt="Newsdesk logo">
+</p>
 
-A personalised news feed you run yourself. It reads **200 worldwide English and Hindi RSS feeds**,
-groups the same story across outlets *and* languages, and ranks a Discover-style feed for each
-user from what they read, **how long they read it**, and what they hide. No tracking service, no
-paid API: the language model runs on your CPU.
+<h1 align="center">Newsdesk</h1>
 
-- **Days layout** — Today, Yesterday, then dates; each day ranked for you. Pages of 50 load by
-  themselves as you scroll (no "Load more" button).
-- **Learns from reading time**, not just clicks — a quick bounce back counts *against* a story.
-- **Multilingual** — Hindi and English coverage of the same event match each other.
-- **One card per story** — "+12 sources" instead of the same headline twelve times.
-- **Explains itself** — every card says why it is there ("Because you read about Cricket").
-- **Your interests page** — see what it learned, unhide things, or reset.
-- **Desktop popup** — a phone-sized window above your panel, with a GNOME panel icon.
+<p align="center">
+  <b>A personal news feed that learns from what you read — and how long you read it.</b><br>
+  200 English and Hindi sources · one card per story · self-hosted · no tracking, no paid APIs
+</p>
+
+<p align="center">
+  <a href="https://github.com/newsdesk-oss/newsdesk/releases"><img alt="Release" src="https://img.shields.io/github/v/release/newsdesk-oss/newsdesk?include_prereleases&label=release&color=4338CA"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2563EB"></a>
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Linux%20%C2%B7%20web-0F172A">
+  <img alt="Node.js" src="https://img.shields.io/badge/node-%E2%89%A520-339933?logo=nodedotjs&logoColor=white">
+  <img alt="PostgreSQL + pgvector" src="https://img.shields.io/badge/PostgreSQL-pgvector-336791?logo=postgresql&logoColor=white">
+  <a href="CONTRIBUTING.md"><img alt="PRs welcome" src="https://img.shields.io/badge/PRs-welcome-F97316"></a>
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#configuration">Configuration</a> ·
+  <a href="#contributing">Contributing</a>
+</p>
+
+<p align="center">
+  <img src="assets/screenshots/onboarding.png" width="250" alt="Choosing languages and topics on first run">
+  &nbsp;
+  <img src="assets/screenshots/feed.png" width="250" alt="The Days feed with a Hindi cricket story and its reason">
+  &nbsp;
+  <img src="assets/screenshots/interests.png" width="250" alt="Your interests page with learned topics and notification settings">
+</p>
+<p align="center"><sub>First run · the feed, with the reason for each card · what it has learned about you. Publisher photos are replaced by colour blocks in these screenshots.</sub></p>
+
+---
+
+## Why Newsdesk?
+
+Most news apps rank by clicks, so they reward headlines that make you tap and regret it. Newsdesk
+ranks by **reading**: a story you open and leave after five seconds counts *against* similar
+stories, and one you read for two minutes counts strongly for them. It runs on your own machine,
+keeps your history in your own database, and explains every card it shows you.
+
+It was built for readers who follow news in **both English and Hindi**. Coverage of the same event
+in either language is recognised as one story, so your feed doesn't repeat itself across languages.
+
+## Features
+
+**Reading**
+- **Days layout** — Today, Yesterday, then dates, each day ranked for you. Pages of 50 load by
+  themselves as you scroll; there is no "Load more" button.
+- **One card per story** — "+12 sources" instead of the same headline twelve times, across
+  outlets *and* languages.
+- **Every card says why** — "Because you read about Cricket", "You often read The Hindu",
+  "Top story · 9 sources", "Something new for you".
+- **Quick feedback** — like, save, share, *not interested*, hide a topic, hide a publisher.
+
+**Learning**
+- **Reading time, not clicks** — the strongest signal is how long you actually read.
+- **Several interests at once** — cricket *and* AI both get served; one doesn't drown the other.
+- **Right now vs. in general** — a 30-minute session profile follows what you're into today,
+  while long-term interests fade over about a week.
+- **Doesn't repeat itself** — stories you've read, and rewordings of them, are pushed down.
+- **Learns its own ranking** — a model retrained daily on what people genuinely read takes over
+  from the hand-tuned weights only when it measurably beats them.
+- **Your interests page** — see what it learned, unhide things, or reset everything.
+
+**Notifications — only when it's sure**
+- At most **4 a day** (08:00, 12:30, 17:30, 20:30 your time), and only for a fresh story that
+  clears *your* personal bar. Quiet days stay quiet.
+- Ignored notifications make it pickier; five ignored in a row pause it for two days.
+- Delivered by the desktop app and by Web Push in the browser.
+
+**Everywhere you are**
+- **Web app** — phone-first, works on desktop.
+- **Desktop popup** — a phone-sized window that opens above your panel, with stories in a
+  built-in reader.
+- **GNOME panel icon** — left-click opens the popup, right-click shows the menu.
 - **Google sign-in** (optional) to keep your feed across devices.
 
 ## Install
 
-### Debian / Ubuntu (.deb, nothing to build)
+### Debian / Ubuntu — `.deb` (nothing to build)
 
 Download the latest `newsdesk_*_amd64.deb` from
-[Releases](https://github.com/heyopenbunny/newsdesk/releases), then:
+[**Releases**](https://github.com/newsdesk-oss/newsdesk/releases), then:
 
 ```sh
-sudo apt install ./newsdesk_*_amd64.deb   # pulls in PostgreSQL + pgvector
-newsdesk start                             # first start: creates ~/.local/share/newsdesk,
-                                           # downloads the ~120 MB embedding model, fetches feeds
-newsdesk open                              # http://127.0.0.1:4600
+sudo apt install ./newsdesk_*_amd64.deb   # also installs PostgreSQL + pgvector
+newsdesk start                             # first start creates ~/.local/share/newsdesk,
+                                           # downloads the ~120 MB language model, fetches feeds
+newsdesk open                              # opens http://127.0.0.1:4600
 ```
 
-Open **Newsdesk** from the app menu for the desktop popup. On GNOME, log out and back in once and
-run `gnome-extensions enable newsdesk-tray@local` for the panel icon (left-click opens the popup,
-right-click shows its menu). The package bundles its own Node.js runtime.
+The package bundles its own Node.js and Electron runtimes. The first fetch and processing pass
+takes about five minutes on a laptop CPU; the feed fills in as it goes.
+
+| Command | What it does |
+|---|---|
+| `newsdesk start` / `stop` | Start or stop the database, ingest worker and web app |
+| `newsdesk status` | Article, story and feed counts |
+| `newsdesk open` | Open the feed in your browser |
+| `newsdesk train` | Retrain the ranking model now (it also runs daily) |
 
 ### From source
 
-Requirements: Node.js ≥ 20, PostgreSQL 14+ with [pgvector](https://github.com/pgvector/pgvector)
-(Debian/Ubuntu: `apt install postgresql-16 postgresql-16-pgvector`).
+Requirements: **Node.js ≥ 20** and **PostgreSQL 14+ with [pgvector](https://github.com/pgvector/pgvector)**
+(Debian/Ubuntu: `sudo apt install postgresql-16 postgresql-16-pgvector`).
 
 ```sh
-git clone https://github.com/heyopenbunny/newsdesk.git && cd newsdesk
+git clone https://github.com/newsdesk-oss/newsdesk.git
+cd newsdesk
 npm install
-./start.sh          # creates a private Postgres cluster in ./data on 127.0.0.1:5544,
-                    # starts the ingest worker and the web app on http://127.0.0.1:4600
+./start.sh      # private Postgres in ./data (127.0.0.1:5544), ingest worker, web app on :4600
 ./stop.sh
 ```
 
-Desktop popup + GNOME extension from source: `desktop/install.sh`.
+### Desktop popup and GNOME panel icon
+
+Installed by the `.deb`, or from source with `desktop/install.sh`.
+
+- Open **Newsdesk** from your app menu, or run `discover-desk`. Running it again toggles the popup.
+- **GNOME:** log out and back in once after installing (GNOME only discovers new extensions at
+  login), then `gnome-extensions enable newsdesk-tray@local`. Left-click the panel icon to open
+  the popup above it; right-click for the menu.
+- Other desktops get a standard tray icon.
 
 ## How it works
 
-```
-feeds/feeds.json ──▶ ingest (every 10 min) ──▶ articles ──▶ embed + topics + story clusters
-                                                                        │
-browser / popup ──events──▶ profile (interest vectors, topic/source scores) ──▶ ranker ──▶ feed
+```mermaid
+flowchart LR
+    F[200 RSS feeds] -->|every 10 min| I[Ingest]
+    I --> P["Process<br/>embed · topics · story groups"]
+    P --> DB[(PostgreSQL<br/>+ pgvector)]
+    U[Web app · desktop popup] -->|reads · reading time · likes · hides| E[Events]
+    E --> PR["Profile<br/>interests · topics · sources"]
+    DB --> R[Ranker]
+    PR --> R
+    R -->|Days feed| U
+    E -->|daily| T[Learned ranker]
+    T --> R
+    PR --> N[Notifier]
+    DB --> N
+    N -->|≤ 4 a day| U
 ```
 
-1. **Feeds** — `feeds/candidates.mjs` (curated) and `feeds/discovered-hi.mjs` (from publishers'
-   RSS index pages). `npm run feeds:validate` fetches every candidate, rescues dead URLs via
-   homepage autodiscovery, and keeps the best 200 (≤ 6 per publisher, distinct sections first,
-   60 Hindi). `feeds/report.md` lists each candidate's status.
-2. **Ingest** (`src/ingest.mjs`) — conditional GETs, tracking parameters stripped, language
-   detected per article from its script.
-3. **Process** — [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small)
-   embeddings (384-d, CPU); topic = nearest of 22 bilingual topic prototypes; story cluster = any
-   article from the last 3 days with cosine ≥ 0.92.
-4. **Profile** (`src/profile.mjs`) — every event has a signed weight (click +0.5; read 30–120 s +1;
-   read > 2 min +1.5; back within 8 s −1.2; like +2; not interested −2; hide −3). Interests fade
-   with a 7-day half-life; a separate 30-minute "session" vector follows what you're into now.
-5. **Rank** (`src/rank.mjs`) — per day: similarity to your nearest interest (one centroid per top
-   topic, so two different interests both get served), session similarity, topic and source
-   affinity, followed topics, popularity, freshness; minus already-seen and near-copies of what
-   you just read. No topic over 40 % of a day, no publisher twice in 3 cards, 1 slot in 8 for
-   something new.
-6. **Learned ranker** (`scripts/train-ranker.mjs`) — every impression stores the features it was
-   ranked with; once a day a logistic regression learns which of them predict a genuine read
-   (with position as a training-only feature to cancel position bias). It replaces the
-   hand-tuned weights only if it wins on the newest 20 % of impressions with ≥ 200 reads.
+1. **Feeds.** `feeds/candidates.mjs` (curated) and `feeds/discovered-hi.mjs` (found on Hindi
+   publishers' RSS index pages). `npm run feeds:validate` fetches every candidate, rescues dead
+   URLs through homepage autodiscovery, and keeps the best 200: at most 6 per publisher,
+   different sections first, 60 in Hindi. `feeds/report.md` lists every candidate's status.
+2. **Ingest** (`src/ingest.mjs`). Conditional GETs every 10 minutes, tracking parameters
+   stripped, language detected per article from its script.
+3. **Process.** Each article is embedded with
+   [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) on the CPU.
+   Topics come from the nearest of 22 bilingual topic descriptions. Articles from the last three
+   days that are nearly identical (cosine ≥ 0.92) form one story, in any language.
+4. **Profile** (`src/profile.mjs`). Every interaction moves the user's interests:
+
+   | Signal | Weight |
+   |---|---|
+   | Open a story | +0.5 (provisional) |
+   | Back within 8 seconds | −1.2 |
+   | Read 30 s – 2 min | +1.0 |
+   | Read over 2 min | +1.5 |
+   | Like · share · save | +2 · +2 · +1.5 |
+   | Not interested | −2 |
+   | Hide topic / publisher | −3, and hidden |
+
+5. **Rank** (`src/rank.mjs`). Within each day: closeness to the user's nearest interest, the
+   30-minute session, topic and publisher affinity, followed topics, popularity and freshness;
+   minus already-seen stories and near-copies of recent reads. No topic takes more than 40 % of
+   a day, no publisher appears twice in three cards, and one slot in eight is something new.
+6. **Learned ranker** (`scripts/train-ranker.mjs`). Each shown card records the score breakdown
+   it was ranked with. Once a day a logistic regression learns which parts predict a genuine
+   read, with card position as a training-only feature to cancel position bias. It replaces the
+   hand-tuned weights only if it wins on the newest 20 % of data with at least 200 reads.
+7. **Notifications** (`src/notify.mjs`). A slot sends only if a story under six hours old is
+   closer to one of your interests than three in four of the stories you genuinely read
+   (measured leave-one-out), on a topic you strongly like, from a publisher you don't dislike,
+   and not something you've read or scrolled past. It needs 15 genuine reads before the first.
 
 ## Configuration
 
-| Setting | Where | Default |
+| Setting | How | Default |
 |---|---|---|
-| Data directory (DB, model cache, logs, config) | `NEWSDESK_DATA` | `./data` (source), `~/.local/share/newsdesk` (.deb) |
-| Web port / Postgres port | `PORT` / `PGPORT` | `4600` / `5544` |
-| Google sign-in client ID | `$NEWSDESK_DATA/config.json` → `{"googleClientId": "…"}` or `GOOGLE_CLIENT_ID` | off |
+| Data directory (database, model cache, logs, keys) | `NEWSDESK_DATA` | `./data` from source, `~/.local/share/newsdesk` from the `.deb` |
+| Web port | `PORT` | `4600` |
+| Postgres port | `PGPORT` | `5544` |
+| Google sign-in | `googleClientId` in `$NEWSDESK_DATA/config.json`, or `GOOGLE_CLIENT_ID` | off |
 
-**Google sign-in:** create an OAuth client ID (type *Web application*) in Google Cloud Console with
-authorised JavaScript origin `http://localhost:4600`, put it in `config.json`, restart. Sign-in
-finishes in your real browser through a one-time link, so it also works from the desktop popup.
+**Google sign-in.** In Google Cloud Console create an OAuth client ID of type *Web application*
+with the authorised JavaScript origin `http://localhost:4600`. Put the ID in `config.json` and
+restart. Sign-in always finishes in your real browser through a one-time link, so it also works
+from the desktop popup. Reading done before signing in is kept.
 
-## Security notes
+## Project layout
 
-- The bundled Postgres cluster uses `trust` auth and listens on **127.0.0.1 only**. The web app
-  also binds to 127.0.0.1. Don't expose either to a network without adding authentication.
-- Anonymous users are identified by a random ID in the browser; signed-in accounts require a
-  session token on every request.
+```
+src/            server, ingest worker, ranking, profiles, notifications, sign-in
+public/         web app (plain HTML/CSS/JS, no build step) and service worker
+feeds/          feed candidates, the validated 200, validation report
+scripts/        feed validation, ranker training, simulators, database setup
+desktop/        Electron popup and GNOME Shell extension
+packaging/      .deb build script
+assets/         logo, social preview, screenshots
+```
+
+## Development
+
+| Task | Command |
+|---|---|
+| One fetch + embed pass | `npm run ingest:once` |
+| Re-validate and re-pick the 200 feeds | `npm run feeds:validate` |
+| Re-label topics after editing `src/topics.mjs` | `node scripts/relabel-topics.mjs` |
+| Simulate a reader and watch the feed adapt | `node scripts/simulate.mjs` |
+| Generate test data and train the ranker | `node scripts/simulate-many.mjs && npm run train` |
+| Build the `.deb` | `packaging/build-deb.sh` |
+| Run a second copy side by side | `PORT=4700 PGPORT=5545 NEWSDESK_DATA=/tmp/nd ./start.sh` |
+
+Simulators create real users in your database; delete them afterwards.
+
+## Roadmap
+
+Ideas, not promises. Each is a good first contribution:
+
+- More languages (the language model already supports about 100)
+- OPML import and per-user custom feeds
+- AppImage, Flatpak and rpm packages
+- An installable mobile web app (PWA) with offline reading
+- A topic timeline that follows one story over several days
+
+## Privacy and security
+
+- Everything runs on your machine. There is no analytics and no third-party API; the language
+  model runs locally.
+- Your reading history lives in your own database. *Your interests → Reset my history* deletes it.
+- The bundled Postgres uses trust authentication and, like the web app, listens on
+  **127.0.0.1 only**. Don't expose either to a network without adding authentication first.
+- Signed-in accounts need a session token on every request; anonymous users are a random ID in
+  the browser.
 
 ## Content
 
 Newsdesk shows headlines, short summaries and thumbnails from publishers' public RSS feeds and
-links to the original article. All article content belongs to its publishers. Respect each
-publisher's terms if you deploy this publicly.
+links to the original article. All article content belongs to its publishers. If you deploy
+Newsdesk publicly, respect each publisher's terms.
 
 ## Contributing
 
-Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
+Contributions of every size are welcome: feeds, topics, ranking ideas, UI, packaging, docs.
+See [CONTRIBUTING.md](CONTRIBUTING.md) to get started, and use
+[Discussions](https://github.com/newsdesk-oss/newsdesk/discussions) for questions and ideas.
+
+## Acknowledgements
+
+[pgvector](https://github.com/pgvector/pgvector) ·
+[multilingual-e5](https://huggingface.co/intfloat/multilingual-e5-small) ·
+[Transformers.js](https://github.com/huggingface/transformers.js) ·
+[ONNX Runtime](https://onnxruntime.ai) ·
+[Fastify](https://fastify.dev) ·
+[Electron](https://www.electronjs.org) ·
+[fast-xml-parser](https://github.com/NaturalIntelligence/fast-xml-parser)
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) © Newsdesk contributors

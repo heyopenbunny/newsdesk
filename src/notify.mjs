@@ -1,0 +1,211 @@
+// "Only when we're sure" notifications: at most 4 a day per user, in fixed local-time slots, and
+// only for a fresh story that clears a *personal* confidence bar. A slot with nothing good enough
+// sends nothing.
+//
+// The bar is the user's own reading: a candidate must be at least as close to one of their
+// interests as the typical story they actually read (a percentile of those reads' similarity),
+// on a topic they strongly like, from a source they don't dislike, and not a rewording of
+// something they've read or a card they've already scrolled past. Ignored notifications raise
+// the percentile; five ignored in a row pause notifications for two days; an opened one resets.
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import webpush from 'web-push';
+import { q, toSql } from './db.mjs';
+import { loadProfile, applyEvents } from './profile.mjs';
+import { TOPICS } from './topics.mjs';
+import { dataPath } from './paths.mjs';
+
+export const SLOTS = ['08:00', '12:30', '17:30', '20:30'];   // user's local time
+const SLOT_WINDOW_MIN = 90;          // a slot can fire during the 90 min after it starts
+const MIN_GAP_H = 3;
+const FRESH_H = 6;
+const MIN_READS = 15;
+const BASE_PERCENTILE = 0.75;        // closer than 3 in 4 of the stories the user genuinely read
+const MISS_STEP = 0.05;              // +5 points per ignored notification in a row
+const MAX_PERCENTILE = 0.95;
+const PAUSE_AFTER_MISSES = 5;
+const PAUSE_DAYS = 2;
+const MISS_AFTER_H = 4;              // unopened for 4 h = ignored
+
+const topicLabel = Object.fromEntries(TOPICS.map((t) => [t.id, t.label]));
+const log = (...a) => console.log(new Date().toISOString().slice(11, 19), 'notify:', ...a);
+
+// ───────── web push (VAPID keys generated once per install, kept in the data dir) ─────────
+let vapid;
+export function vapidKeys() {
+  if (vapid) return vapid;
+  const file = dataPath('vapid.json');
+  try { vapid = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {
+    vapid = webpush.generateVAPIDKeys();
+    fs.mkdirSync(dataPath(), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(vapid), { mode: 0o600 });
+  }
+  webpush.setVapidDetails('mailto:noreply@localhost', vapid.publicKey, vapid.privateKey);
+  return vapid;
+}
+
+// Which slot (if any) is open now for a user at `tzMin`; returns e.g. "2026-12-22@12:30".
+export function openSlot(tzMin, now = new Date()) {
+  const local = new Date(now.getTime() + tzMin * 60e3);
+  const day = local.toISOString().slice(0, 10);
+  const minutes = local.getUTCHours() * 60 + local.getUTCMinutes();
+  for (const s of SLOTS) {
+    const [h, m] = s.split(':').map(Number);
+    const start = h * 60 + m;
+    if (minutes >= start && minutes < start + SLOT_WINDOW_MIN) return `${day}@${s}`;
+  }
+  return null;
+}
+
+const percentile = (xs, p) => {
+  if (!xs.length) return null;
+  const s = [...xs].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.floor(p * s.length))];
+};
+
+// Decide for one user; returns the notification row created, or a reason it didn't send.
+export async function considerUser(user, { now = new Date(), force = false } = {}) {
+  const slot = force ? `${new Date(now.getTime() + user.tz * 60e3).toISOString().slice(0, 16)}@forced` : openSlot(user.tz, now);
+  if (!slot) return { skip: 'no slot open' };
+
+  const { rows: recent } = await q(`SELECT slot, created_at, opened_at FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 10`, [user.id]);
+  if (recent.some((r) => r.slot === slot)) return { skip: 'slot already used' };
+  if (!force && recent[0] && now - recent[0].created_at < MIN_GAP_H * 36e5) return { skip: 'too soon after the last one' };
+
+  // Consecutive ignored notifications (old enough to judge) raise the bar, then pause.
+  let misses = 0;
+  for (const r of recent) {
+    if (r.opened_at) break;
+    if (now - r.created_at > MISS_AFTER_H * 36e5) misses++;
+  }
+  if (misses >= PAUSE_AFTER_MISSES && recent[0] && now - recent[0].created_at < PAUSE_DAYS * 864e5 && !force) return { skip: `paused after ${misses} ignored` };
+  const pct = Math.min(MAX_PERCENTILE, BASE_PERCENTILE + MISS_STEP * Math.min(misses, PAUSE_AFTER_MISSES));
+
+  // Interests and the personal bar, from the same reads (≥ 8 s, or liked/saved/shared, 14 days):
+  // one centroid per top topic. The bar is how close the user's *genuine* reads (≥ 30 s) are to
+  // their interests — measured leave-one-out (each read against centroids built without it),
+  // otherwise every read looks closer than any unread story ever could.
+  const { rows: reads } = await q(`
+    SELECT DISTINCT ON (a.id) a.id, a.topics[1] AS topic, a.embedding::text AS e,
+           bool_or((e.type = 'dwell' AND e.value >= 30) OR e.type IN ('like','save','share')) OVER (PARTITION BY a.id) AS genuine
+    FROM events e JOIN articles a ON a.id = e.article_id
+    WHERE e.user_id = $1 AND e.created_at > now() - interval '14 days' AND a.embedding IS NOT NULL
+      AND ((e.type = 'dwell' AND e.value >= 8) OR e.type IN ('like','save','share'))`, [user.id]);
+  const genuine = reads.filter((r) => r.genuine);
+  if (genuine.length < MIN_READS) return { skip: `only ${genuine.length} genuine reads (need ${MIN_READS})` };
+  const byTopic = new Map();
+  for (const r of reads) {
+    r.v = JSON.parse(r.e);
+    const t = byTopic.get(r.topic) || { sum: new Array(r.v.length).fill(0), n: 0 };
+    r.v.forEach((x, i) => (t.sum[i] += x)); t.n++;
+    byTopic.set(r.topic, t);
+  }
+  const interests = [...byTopic.entries()].sort((a, b) => b[1].n - a[1].n).slice(0, 5);
+  const cos = (a, b) => { let d = 0, na = 0, nb = 0; for (let i = 0; i < a.length; i++) { d += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; } return d / Math.sqrt(na * nb || 1); };
+  const looSims = genuine.map((r) => Math.max(...interests.map(([t, c]) => {
+    if (t !== r.topic) return cos(r.v, c.sum);
+    if (c.n < 2) return -1;                       // a one-read topic can't vouch for itself
+    return cos(r.v, c.sum.map((x, i) => x - r.v[i]));
+  }))).filter((x) => x > -1);
+  if (looSims.length < MIN_READS / 2) return { skip: 'interests too scattered to be sure yet' };
+  const bar = percentile(looSims, pct);
+  const centsJson = JSON.stringify(interests.map(([, c]) => `[${c.sum.map((x) => x / c.n).join(',')}]`));
+
+  const p = await loadProfile(user.id);
+  const maxTopic = Math.max(1, ...Object.values(p.topicAff).map(Math.abs));
+  const strongTopics = Object.entries(p.topicAff).filter(([, v]) => v > 0 && Math.sqrt(v / maxTopic) >= 0.4).map(([t]) => t);
+  if (!strongTopics.length) return { skip: 'no strong topic yet' };
+  const badSources = Object.entries(p.sourceAff).filter(([, v]) => v < 0).map(([s]) => s);
+
+  const { rows: cands } = await q(`
+    WITH c AS MATERIALIZED (SELECT x::text::vector AS v FROM json_array_elements_text($2::json) x),
+         seen AS (SELECT DISTINCT article_id FROM events WHERE user_id = $1 AND article_id IS NOT NULL),
+         readc AS (SELECT DISTINCT a.cluster_id, a.embedding FROM events e JOIN articles a ON a.id = e.article_id
+                   WHERE e.user_id = $1 AND e.type IN ('click','dwell') AND e.created_at > now() - interval '3 days'),
+         notified AS (SELECT unnest(article_id || extra_ids) AS id FROM notifications WHERE user_id = $1)
+    SELECT a.id, a.title, a.url, a.publisher, a.topics, a.cluster_id, a.popularity, a.published_at,
+           (SELECT max(1 - (a.embedding <=> c.v)) FROM c) AS sim,
+           (SELECT max(1 - (a.embedding <=> r.embedding)) FROM readc r) AS sim_read,
+           (SELECT count(DISTINCT publisher) FROM articles x WHERE x.cluster_id = a.cluster_id) AS outlets
+    FROM articles a
+    WHERE a.published_at > now() - ($3 || ' hours')::interval
+      AND a.embedding IS NOT NULL
+      AND a.lang = ANY($4)
+      AND a.topics && $5
+      AND NOT (a.topics && $6) AND NOT (a.publisher = ANY($7)) AND NOT (a.publisher = ANY($8))
+      AND a.id NOT IN (SELECT article_id FROM seen)
+      AND a.id NOT IN (SELECT id FROM notified WHERE id IS NOT NULL)
+      AND a.cluster_id NOT IN (SELECT cluster_id FROM readc)`,
+    [user.id, centsJson, FRESH_H, user.langs, strongTopics, p.hiddenTopics, p.hiddenSources, badSources]);
+
+  const passing = cands
+    .filter((c) => c.sim >= bar && (c.sim_read ?? 0) < 0.86)
+    .map((c) => {
+      const topicStrength = Math.max(...c.topics.map((t) => (p.topicAff[t] > 0 ? Math.sqrt(p.topicAff[t] / maxTopic) : 0)));
+      // How far above the bar, how strong the topic, a little for corroborated stories.
+      const confidence = Math.min(1, 0.5 + (c.sim - bar) * 10) * 0.6 + topicStrength * 0.3 + Math.min(1, Math.log1p(c.outlets) / 2.5) * 0.1;
+      return { ...c, confidence, topicStrength };
+    })
+    .sort((a, b) => b.confidence - a.confidence);
+  // One per story.
+  const best = [];
+  for (const c of passing) if (!best.some((b) => b.cluster_id === c.cluster_id)) best.push(c);
+  if (!best.length) return { skip: `nothing cleared the bar (${cands.length} fresh candidates, bar ${bar.toFixed(3)} at p${Math.round(pct * 100)})` };
+
+  const [top, ...more] = best.slice(0, 3);
+  const topic = topicLabel[top.topics.find((t) => strongTopics.includes(t))] || topicLabel[top.topics[0]];
+  const body = `${top.publisher} · for your interest in ${topic}` + (more.length ? ` · +${more.length} more for you` : '');
+  const ack = crypto.randomBytes(12).toString('base64url');
+  const { rows: [n] } = await q(`
+    INSERT INTO notifications (user_id, article_id, extra_ids, slot, title, body, url, confidence, ack)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (user_id, slot) DO NOTHING RETURNING *`,
+    [user.id, top.id, more.map((m) => m.id), slot, top.title, body, top.url, top.confidence, ack]);
+  if (!n) return { skip: 'slot already used' };
+  await sendPush(n);
+  return { sent: n, bar, percentile: pct, candidates: cands.length, passing: best.length };
+}
+
+async function sendPush(n) {
+  const { rows: subs } = await q(`SELECT * FROM push_subscriptions WHERE user_id=$1`, [n.user_id]);
+  if (!subs.length) return;
+  vapidKeys();
+  const payload = JSON.stringify({ id: String(n.id), ack: n.ack, title: n.title, body: n.body, url: n.url, articleId: String(n.article_id) });
+  let ok = false;
+  for (const s of subs) {
+    try {
+      await webpush.sendNotification({ endpoint: s.endpoint, keys: s.keys }, payload, { TTL: 3 * 3600, urgency: 'normal' });
+      await q(`UPDATE push_subscriptions SET last_ok_at=now() WHERE endpoint=$1`, [s.endpoint]);
+      ok = true;
+    } catch (e) {
+      // 404/410 = the browser dropped the subscription.
+      if (e.statusCode === 404 || e.statusCode === 410) await q(`DELETE FROM push_subscriptions WHERE endpoint=$1`, [s.endpoint]);
+      else log('push failed', e.statusCode || e.message);
+    }
+  }
+  if (ok) await q(`UPDATE notifications SET delivered_push_at=now() WHERE id=$1`, [n.id]);
+}
+
+// Called from the ingest loop after each fetch: everyone whose slot is open.
+export async function runNotifications({ now = new Date() } = {}) {
+  const { rows: users } = await q(`SELECT id, tz, langs FROM users WHERE notify_enabled`);
+  let sent = 0;
+  for (const u of users) {
+    if (!openSlot(u.tz, now)) continue;
+    try {
+      const r = await considerUser(u, { now });
+      if (r.sent) { sent++; log(`sent to ${u.id.slice(0, 8)}: "${r.sent.title.slice(0, 60)}" (confidence ${r.sent.confidence.toFixed(2)})`); }
+    } catch (e) { log('failed for', u.id.slice(0, 8), e.message); }
+  }
+  return sent;
+}
+
+// A notification was opened (desktop click or push click): count it as a click on the story.
+export async function markOpened(id, ack) {
+  const { rows: [n] } = await q(`UPDATE notifications SET opened_at = coalesce(opened_at, now()) WHERE id=$1 AND ack=$2 RETURNING user_id, article_id`, [id, ack]);
+  if (!n) return null;
+  if (n.article_id) {
+    await q(`INSERT INTO events (user_id, article_id, type, meta) VALUES ($1,$2,'click','{"via":"notification"}')`, [n.user_id, n.article_id]);
+    await applyEvents(n.user_id, [{ articleId: String(n.article_id), type: 'click' }]);
+  }
+  return n;
+}

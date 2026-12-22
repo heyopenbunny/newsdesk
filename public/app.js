@@ -103,6 +103,12 @@ document.addEventListener('visibilitychange', () => {
 addEventListener('pagehide', () => flush(true));
 // Inside the Discover Desk popup the app measures reading time itself (time the reader window was
 // focused) and hands it over when the story closes; use that instead of "time away from the tab".
+// The popup opened a story from a desktop notification: track it like a card click.
+addEventListener('nd:open', (e) => {
+  const id = String(e.detail?.articleId || '');
+  if (!/^\d+$/.test(id)) return;
+  reading = { id, at: Date.now() };
+});
 addEventListener('nd:dwell', (e) => {
   if (!reading) return;
   track('dwell', reading.id, Number(e.detail) || 0);
@@ -263,6 +269,26 @@ async function signOut() {
 let authConfig = null;
 const getAuthConfig = async () => (authConfig ??= await api('/api/auth/config'));
 
+// ───────── browser notifications (Web Push) ─────────
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const b64ToBytes = (b64) => Uint8Array.from(atob(b64.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (b64.length % 4)) % 4)), (c) => c.charCodeAt(0));
+async function enablePush() {
+  if (!pushSupported()) { toast('This browser does not support notifications'); return false; }
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') { toast('Notifications are blocked for this site'); return false; }
+  const reg = await navigator.serviceWorker.register('/sw.js');
+  await navigator.serviceWorker.ready;
+  const { publicKey } = await api('/api/push/key');
+  const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(publicKey) });
+  await api('/api/push/subscribe', { method: 'POST', body: { user: userId, subscription: sub.toJSON() } });
+  return true;
+}
+// Keep an existing subscription registered with the server (it can change).
+async function refreshPush() {
+  if (!userId || !pushSupported() || Notification.permission !== 'granted' || navigator.userAgent.includes('Electron')) return;
+  try { await enablePush(); } catch {}
+}
+
 // ───────── onboarding ─────────
 async function showOnboarding() {
   const topics = await api('/api/topics');
@@ -308,8 +334,23 @@ async function showMe() {
     : cfg.googleClientId
       ? h('div', { class: 'btn-row' }, h('button', { class: 'secondary', text: 'Sign in with Google to keep your feed on every device', onclick: startSignIn }))
       : h('p', { text: 'Google sign-in is not set up on this server yet.' });
+  // Inside the desktop popup (Electron) notifications are shown natively by the app.
+  const inPopup = navigator.userAgent.includes('Electron');
+  const notifyRow = h('div', {},
+    h('h2', { text: 'Notifications' }),
+    h('p', { text: `Up to 4 a day (${me.notify.slots.join(', ')}), only for a fresh story we're confident you'll like. Ignored ones make us pickier.` }),
+    h('div', { class: 'btn-row' },
+      h('button', { class: 'secondary', text: me.notify.enabled ? 'Turn notifications off' : 'Turn notifications on', onclick: async () => {
+        await api(`/api/users/${userId}`, { method: 'PATCH', body: { notify: !me.notify.enabled } }); showMe();
+      } }),
+      me.notify.enabled && pushSupported() && Notification.permission !== 'granted' && !inPopup
+        ? h('button', { class: 'secondary', text: 'Also notify me in this browser', onclick: async () => { if (await enablePush()) { toast('Browser notifications on'); showMe(); } } })
+        : null,
+    ),
+  );
   view.replaceChildren(h('section', { class: 'panel' },
     account,
+    notifyRow,
     h('h1', { text: 'Your interests', style: 'margin-top:16px' }),
     h('p', { text: `Learned from ${me.profile.events} interactions. Recent reading counts most; older interests fade over about a week.` }),
     h('h2', { text: 'Topics' }), ...rows(me.profile.topTopics, (t) => t.label),
@@ -333,6 +374,7 @@ function route() {
   showFeed();
 }
 addEventListener('hashchange', route);
+refreshPush();
 document.getElementById('me-btn').onclick = () => { location.hash = location.hash === '#me' ? '' : '#me'; };
 document.getElementById('home').onclick = () => { if (location.hash) location.hash = ''; else showFeed(); };
 addEventListener('keydown', (e) => { if (e.key === 'Escape') menuRoot.replaceChildren(); });

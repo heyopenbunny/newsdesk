@@ -134,3 +134,15 @@ export async function rebuildProfile(userId) {
     last = rows.at(-1).id;
   }
 }
+
+// The user's interests as one centroid per top topic they genuinely read (≥ 8 s, or liked/saved/
+// shared) in the last 14 days. Shared by the ranker and the notifier.
+export async function interestCentroids(userId, limit = 5) {
+  const { rows } = await q(`
+    SELECT a.topics[1] AS topic, avg(a.embedding)::text AS v, count(*)::int AS n
+    FROM events e JOIN articles a ON a.id = e.article_id
+    WHERE e.user_id = $1 AND e.created_at > now() - interval '14 days'
+      AND ((e.type = 'dwell' AND e.value >= 8) OR e.type IN ('like','save','share'))
+    GROUP BY 1 ORDER BY n DESC LIMIT $2`, [userId, limit]);
+  return rows;
+}

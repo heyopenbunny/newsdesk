@@ -5,7 +5,7 @@ Thanks for helping! Issues and pull requests of every size are welcome.
 ## Getting started
 
 ```sh
-git clone https://github.com/heyopenbunny/newsdesk.git && cd newsdesk
+git clone https://github.com/newsdesk-oss/newsdesk.git && cd newsdesk
 npm install
 ./start.sh                      # Postgres in ./data, ingest worker, web app on :4600
 node src/ingest.mjs --once      # one fetch + embed pass, handy while developing

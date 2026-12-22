@@ -5,7 +5,7 @@
 // close). Reading time is measured here — the time that window is actually focused — and handed
 // to the feed page as a `nd:dwell` event when the story closes, which is more exact than the
 // browser's "time away from the tab".
-const { app, BaseWindow, BrowserWindow, WebContentsView, Tray, Menu, globalShortcut, shell, screen } = require('electron');
+const { app, BaseWindow, BrowserWindow, WebContentsView, Tray, Menu, Notification, globalShortcut, shell, screen } = require('electron');
 const { spawn } = require('child_process');
 const net = require('net');
 const path = require('path');
@@ -239,6 +239,35 @@ function buildTray() {
   ]));
 }
 
+// ───────── notifications ─────────
+// Every 5 minutes ask Newsdesk for notifications waiting for this user (the server decides
+// whether anything is worth sending — at most 4 a day). The user id / session token live in the
+// feed page's localStorage. Clicking one opens the story in the reader, counts the click, and
+// tells the feed page so the reading time is recorded as usual.
+const POLL_MS = 5 * 60e3;
+const shownNotifications = [];   // keep references so click handlers survive GC
+async function pollNotifications() {
+  try {
+    if (!win || win.webContents.getURL().indexOf(HOME_ORIGIN) !== 0) return;
+    const who = await win.webContents.executeJavaScript(`({ user: localStorage.getItem('nd.user'), token: localStorage.getItem('nd.token') })`);
+    if (!who?.user) return;
+    const res = await fetch(`${HOME_ORIGIN}/api/notifications/pending?user=${encodeURIComponent(who.user)}`, { headers: who.token ? { 'x-nd-token': who.token } : {} });
+    if (!res.ok) return;
+    for (const n of await res.json()) {
+      if (!Notification.isSupported()) break;
+      const note = new Notification({ title: n.title, body: n.body, icon: path.join(__dirname, 'icon.png'), urgency: 'normal' });
+      note.on('click', () => {
+        fetch(`${HOME_ORIGIN}/api/notifications/${n.id}/opened`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ack: n.ack }) }).catch(() => {});
+        win.webContents.executeJavaScript(`window.dispatchEvent(new CustomEvent('nd:open', { detail: { articleId: ${JSON.stringify(n.articleId)} } }))`).catch(() => {});
+        if (/^https?:\/\//.test(n.url)) openReader(n.url);
+      });
+      note.show();
+      shownNotifications.push(note);
+      if (shownNotifications.length > 10) shownNotifications.shift();
+    }
+  } catch {}
+}
+
 // ───────── control socket (used by the GNOME panel extension) ─────────
 // One command per line: toggle [x] | show | hide | feed | interests | reload | browser | quit |
 // ontop on|off | hideonblur on|off | state | hello. `hello` means the extension's own panel
@@ -287,6 +316,8 @@ function start() {
   createWindow();
   startControlSocket();
   buildTray();
+  setTimeout(pollNotifications, 30e3);
+  setInterval(pollNotifications, POLL_MS);
   // Best effort on GNOME Wayland; the reliable route is a GNOME custom shortcut running
   // `discover-desk --toggle`.
   try { globalShortcut.register('Super+Alt+D', toggle); } catch {}

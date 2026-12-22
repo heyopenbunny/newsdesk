@@ -12,3 +12,6 @@ dist/
 .DS_Store
 .vscode/
 .idea/
+
+# browser profiles left by screenshot/render scripts
+*.prof/

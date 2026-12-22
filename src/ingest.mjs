@@ -9,6 +9,7 @@ import { embed } from './embed.mjs';
 import { topicsFor } from './topics.mjs';
 import { MODEL_FILE } from './ranker-model.mjs';
 import { train } from '../scripts/train-ranker.mjs';
+import { runNotifications } from './notify.mjs';
 
 const INTERVAL_MS = 10 * 60e3;
 const MAX_AGE_DAYS = 7;          // ignore older items in a feed
@@ -129,6 +130,7 @@ export async function cycle() {
   await refreshPopularity();
   const p = await prune();
   log(`embedded ${e}, pruned ${p}, cycle ${((Date.now() - t) / 1000).toFixed(0)}s`);
+  try { const n = await runNotifications(); if (n) log(`notifications sent: ${n}`); } catch (err) { log('notifications failed', err.message); }
   // Retrain the learned ranker once a day (it only takes over if it beats the hand-tuned score).
   let trainedAt = 0;
   try { trainedAt = Date.parse(JSON.parse(fs.readFileSync(MODEL_FILE, 'utf8')).trainedAt) || 0; } catch {}

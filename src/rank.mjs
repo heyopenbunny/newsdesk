@@ -11,7 +11,7 @@
 // The ranked list is built once per feed session and paged out of memory, so infinite scroll
 // never repeats or skips a story while the ranking keeps learning in the background.
 import { q, toSql } from './db.mjs';
-import { loadProfile } from './profile.mjs';
+import { loadProfile, interestCentroids } from './profile.mjs';
 import { TOPICS } from './topics.mjs';
 import { learnedScore } from './ranker-model.mjs';
 
@@ -63,12 +63,7 @@ async function buildFeed(user, tzMin) {
   // Multi-interest: one centroid per top topic the user genuinely read (≥ 8 s, or liked/saved/
   // shared) in the last 14 days, weighted by how much. A single averaged vector sits *between* two
   // interests (cricket + AI) and matches neither; the nearest centroid matches each.
-  const { rows: cents } = await q(`
-    SELECT a.topics[1] AS topic, avg(a.embedding)::text AS v, count(*)::int AS n
-    FROM events e JOIN articles a ON a.id = e.article_id
-    WHERE e.user_id = $1 AND e.created_at > now() - interval '14 days'
-      AND ((e.type = 'dwell' AND e.value >= 8) OR e.type IN ('like','save','share'))
-    GROUP BY 1 ORDER BY n DESC LIMIT 5`, [user.id]);
+  const cents = await interestCentroids(user.id);
   const maxN = Math.max(1, ...cents.map((c) => c.n));
   // Weight is only a tie-break: e5 similarities live in a narrow band, so scaling them would bury a
   // smaller interest. How much each interest counts is the topic-affinity term's job.

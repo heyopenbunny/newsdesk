@@ -109,3 +109,35 @@ CREATE TABLE IF NOT EXISTS auth_links (
   token       text,
   created_at  timestamptz NOT NULL DEFAULT now()
 );
+
+-- ───────── Notifications ─────────
+ALTER TABLE users ADD COLUMN IF NOT EXISTS tz int NOT NULL DEFAULT 330;          -- minutes east of UTC, from the client
+ALTER TABLE users ADD COLUMN IF NOT EXISTS notify_enabled boolean NOT NULL DEFAULT true;
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id                   bigserial PRIMARY KEY,
+  user_id              uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  article_id           bigint REFERENCES articles(id) ON DELETE SET NULL,
+  extra_ids            bigint[] NOT NULL DEFAULT '{}',   -- other stories that also passed
+  slot                 text NOT NULL,                     -- local date + slot, e.g. 2026-12-22@12:30
+  title                text NOT NULL,
+  body                 text NOT NULL,
+  url                  text NOT NULL,
+  confidence           real NOT NULL,
+  ack                  text NOT NULL,                     -- secret for "opened" callbacks (no user token needed)
+  created_at           timestamptz NOT NULL DEFAULT now(),
+  delivered_desktop_at timestamptz,
+  delivered_push_at    timestamptz,
+  opened_at            timestamptz,
+  UNIQUE (user_id, slot)
+);
+CREATE INDEX IF NOT EXISTS notifications_user_idx ON notifications (user_id, created_at DESC);
+
+-- Browser push subscriptions (Web Push / VAPID).
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  endpoint    text PRIMARY KEY,
+  user_id     uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  keys        jsonb NOT NULL,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  last_ok_at  timestamptz
+);

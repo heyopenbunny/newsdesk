@@ -106,8 +106,8 @@ Section: web
 Priority: optional
 Architecture: $ARCH
 Installed-Size: $SIZE
-Maintainer: Newsdesk contributors <372192527+heyopenbunny@users.noreply.github.com>
-Homepage: https://github.com/heyopenbunny/newsdesk
+Maintainer: Newsdesk contributors <372192527+newsdesk-oss@users.noreply.github.com>
+Homepage: https://github.com/newsdesk-oss/newsdesk
 Depends: postgresql-16-pgvector | postgresql-17-pgvector | postgresql-18-pgvector | postgresql-15-pgvector | postgresql-14-pgvector,
  libgtk-3-0t64 | libgtk-3-0, libnss3, libasound2t64 | libasound2, libgbm1, libxss1, libxtst6, libnotify4, xdg-utils
 Recommends: gnome-shell
