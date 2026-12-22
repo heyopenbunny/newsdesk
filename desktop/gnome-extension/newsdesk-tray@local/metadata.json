@@ -3,5 +3,5 @@
   "name": "Newsdesk tray",
   "description": "Panel icon for the Newsdesk popup: left-click opens it above the icon, right-click shows its menu.",
   "shell-version": ["46"],
-  "version": 1
+  "version": 2
 }
