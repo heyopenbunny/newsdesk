@@ -53,7 +53,10 @@ export function topicFor(text, topics) {
   return topics.find((t) => (t.id === k && !GENERIC_IDS.has(k)) || t.label.toLowerCase() === k || t.hi === text.trim())?.id ?? null;
 }
 
-export async function searchArticles({ vec, words = [], topic = null, langs, hiddenSources = [], hiddenTopics = [], days = 14, limit = 30, minSim = MIN_SIM }) {
+// One regex per query word, matching any of its spellings ({ word: [other-script spellings] }).
+export const patternsFor = (words, alts = {}) => words.map((w) => [w, ...(alts[w] || [])].map(wordPattern).join('|'));
+
+export async function searchArticles({ vec, words = [], alts = {}, topic = null, langs, hiddenSources = [], hiddenTopics = [], days = 14, limit = 30, minSim = MIN_SIM }) {
   const { rows } = await q(`
     WITH m AS (
       SELECT a.id, a.cluster_id, a.url, a.title, a.summary, a.image, a.image_w, a.publisher, a.lang, a.topics, a.published_at,
@@ -82,6 +85,6 @@ export async function searchArticles({ vec, words = [], topic = null, langs, hid
              + ${FRESH_BONUS} * power(0.5, extract(epoch FROM now() - published_at) / ${FRESH_HALF_LIFE_S}) DESC,
              published_at DESC
     LIMIT $8`,
-    [toSql(vec), words.map(wordPattern), String(days), langs, hiddenSources, hiddenTopics, minSim, limit, topic]);
+    [toSql(vec), patternsFor(words, alts), String(days), langs, hiddenSources, hiddenTopics, minSim, limit, topic]);
   return rows;
 }

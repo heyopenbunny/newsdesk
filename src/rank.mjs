@@ -14,7 +14,8 @@ import { q, toSql } from './db.mjs';
 import { loadProfile, interestCentroids } from './profile.mjs';
 import { TOPICS } from './topics.mjs';
 import { learnedScore } from './ranker-model.mjs';
-import { terms, wordPattern } from './search.mjs';
+import { terms, patternsFor } from './search.mjs';
+import { otherScript } from './suggest.mjs';
 import { CALM_THRESHOLD } from './calm.mjs';
 
 const WINDOW_DAYS = 7;
@@ -109,7 +110,12 @@ async function buildFeed(user, tzMin) {
   const breaking = await breakingClusters();
   // Saved searches ("Sooryavanshi", "Delhi air"): stories that match get a boost and say why.
   const { rows: saved } = await q(`SELECT query, vec::text AS v FROM saved_searches WHERE user_id = $1 ORDER BY created_at`, [user.id]);
-  const savedWords = saved.map((x) => terms(x.query).map(wordPattern));
+  // Each word as one regex covering its other-script spellings too (Sooryavanshi ↔ सूर्यवंशी).
+  const savedWords = await Promise.all(saved.map(async (x) => {
+    const ws = terms(x.query);
+    const alts = Object.fromEntries(await Promise.all(ws.map(async (w) => [w, await otherScript(w, user.langs)])));
+    return patternsFor(ws, alts);
+  }));
   // parts.saved in 0..1 (meaning closeness, or all of a search's words in the story → 1), and which
   // search matched, for the card's reason.
   const savedMatch = (r) => {

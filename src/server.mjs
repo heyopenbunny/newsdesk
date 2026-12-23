@@ -8,7 +8,7 @@ import { q, migrate, toSql } from './db.mjs';
 import { applyEvents, loadProfile, resetProfile } from './profile.mjs';
 import { feedPage } from './rank.mjs';
 import { queryVec, terms, topicFor, searchArticles } from './search.mjs';
-import { suggest, correct } from './suggest.mjs';
+import { suggest, correct, otherScript } from './suggest.mjs';
 import { probeImageSize, upgradeImageUrl } from './image-size.mjs';
 import { TOPICS, TOPIC_IDS } from './topics.mjs';
 import { LANGUAGES, LANG_IDS } from './languages.mjs';
@@ -55,7 +55,9 @@ app.get('/api/search', async (req, reply) => {
   let text = cleanQuery(req.query.q);
   if ([...text].length < 2) return { items: [], saved: null, topic: null };
   const p = await loadProfile(u.id);
-  const run = async (t) => searchArticles({ vec: await queryVec(t), words: terms(t), topic: topicFor(t, TOPICS), langs: u.langs,
+  // Names also match in the other script the user reads (Sooryavanshi ↔ सूर्यवंशी).
+  const altsFor = async (ws) => Object.fromEntries(await Promise.all(ws.map(async (w) => [w, await otherScript(w, u.langs)])));
+  const run = async (t) => searchArticles({ vec: await queryVec(t), words: terms(t), alts: await altsFor(terms(t)), topic: topicFor(t, TOPICS), langs: u.langs,
     hiddenSources: p.hiddenSources, hiddenTopics: p.hiddenTopics, limit: Math.min(Number(req.query.limit) || 30, 60) });
   let items = await run(text), correctedFrom = null;
   // A likely misspelling ("sooryavansi", "anthropik": a word no headline uses, a few letters from
@@ -75,7 +77,7 @@ app.get('/api/search', async (req, reply) => {
     // A query that names a topic is offered as that topic (follow/unfollow), not as a saved search.
     topic: t ? { id: t.id, label: t.label, followed: u.followed.includes(t.id), hidden: p.hiddenTopics.includes(t.id) } : null,
     canFollow: terms(text).length > 0,
-    words: terms(text),                 // for highlighting matches in headlines
+    words: [...terms(text), ...Object.values(await altsFor(terms(text))).flat()],   // for highlighting matches in headlines
   };
 });
 

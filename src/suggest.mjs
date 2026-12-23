@@ -4,6 +4,7 @@
 // few thousand phrases. Also "did you mean": the closest real word to a misspelt one.
 import { q } from './db.mjs';
 import { STOP } from './stopwords.mjs';
+import { isIndic, keyOf, sameKey } from './translit.mjs';
 
 const REBUILD_MS = 10 * 60e3;
 let phrases = [];          // [{ text, key, n, langs:Set }] sorted by n desc
@@ -60,6 +61,7 @@ async function build() {
     .filter((p) => (p.kind === 'word' ? p.n >= 2 : p.kind === 'name' ? p.n >= 3 : p.n >= 5))
     .sort((a, b) => b.n - a.n);
   words = new Map(phrases.filter((p) => p.kind === 'word').map((p) => [p.key, p]));
+  for (const w of words.values()) { w.indic = isIndic(w.key); w.sound = keyOf(w.key); }
   builtAt = Date.now();
 }
 
@@ -131,4 +133,20 @@ function editDistance(a, b, max) {
     prev = cur;
   }
   return prev[B.length];
+}
+
+// The same name in the other script, as used in the week's headlines: "sooryavanshi" → सूर्यवंशी,
+// "सूर्यवंशी" → Sooryavanshi; Gurmukhi too. Only words in the user's languages, seen 2+ times; the
+// two commonest. Measured on 30 name pairs: 23 found, 0 of 12 look-alike words ("Gandhi"/गंदी
+// "dirty") wrongly matched (src/translit.mjs).
+export async function otherScript(word, langs = null) {
+  await ready();
+  const k = keyOf(word), indic = isIndic(word);
+  if (k.length < 4) return [];
+  const out = [];
+  for (const w of words.values()) {
+    if (w.indic === indic || w.n < 2 || !inLangs(w, langs)) continue;
+    if (sameKey(k, w.sound)) out.push(w);
+  }
+  return out.sort((a, b) => b.n - a.n).slice(0, 2).map((w) => w.key);
 }
