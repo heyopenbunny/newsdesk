@@ -142,11 +142,21 @@ export async function refreshPopularity() {
     WITH cov AS (
       SELECT cluster_id, count(DISTINCT publisher) AS outlets FROM articles
       WHERE published_at > now() - interval '3 days' GROUP BY cluster_id),
+    -- Engagement counts reading, not clicking: a click only counts when that reader then stayed
+    -- 8+ seconds; a click they abandoned sooner counts against the story (clickbait sinks).
+    per_reader AS (
+      SELECT e.user_id, e.article_id,
+             bool_or(e.type = 'click') AS clicked,
+             max(CASE WHEN e.type = 'dwell' THEN e.value END) AS dwell,
+             sum(CASE e.type WHEN 'like' THEN 2 WHEN 'share' THEN 2 WHEN 'save' THEN 1.5 ELSE 0 END) AS acts
+      FROM events e
+      WHERE e.created_at > now() - interval '2 days' AND e.article_id IS NOT NULL
+      GROUP BY e.user_id, e.article_id),
     eng AS (
-      SELECT a.cluster_id, sum(CASE e.type WHEN 'click' THEN 1 WHEN 'like' THEN 2 WHEN 'share' THEN 2 WHEN 'save' THEN 1.5 ELSE 0 END) AS score
-      FROM events e JOIN articles a ON a.id = e.article_id
-      WHERE e.created_at > now() - interval '2 days' GROUP BY a.cluster_id)
-    UPDATE articles a SET popularity = ln(1 + cov.outlets) + 0.5 * ln(1 + coalesce(eng.score, 0))
+      SELECT a.cluster_id,
+             sum(r.acts + CASE WHEN r.dwell >= 8 THEN 1 WHEN r.clicked THEN -0.5 ELSE 0 END) AS score
+      FROM per_reader r JOIN articles a ON a.id = r.article_id GROUP BY a.cluster_id)
+    UPDATE articles a SET popularity = ln(1 + cov.outlets) + 0.5 * ln(1 + greatest(coalesce(eng.score, 0), -0.9))
     FROM cov LEFT JOIN eng ON eng.cluster_id = cov.cluster_id
     WHERE a.cluster_id = cov.cluster_id AND a.published_at > now() - interval '3 days'`);
 }
