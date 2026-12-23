@@ -76,7 +76,8 @@ function score(parts) {
   return base + (parts.saved || 0) * (learned == null ? SAVED_BOOST : SAVED_BOOST_LEARNED)
     + (parts.breaking || 0) * (learned == null ? BREAKING_BOOST : BREAKING_BOOST_LEARNED);
 }
-async function breakingClusters() {
+// Stories breaking now: cluster id → { outlets: most outlets within one hour, firstAt }.
+export async function breakingNow(minOutlets = BREAKING_OUTLETS) {
   const { rows } = await q(`
     WITH firsts AS (            -- when each outlet first published each story
       SELECT cluster_id, publisher, min(published_at) AS t FROM articles
@@ -85,8 +86,9 @@ async function breakingClusters() {
       SELECT f1.cluster_id, f1.t, count(DISTINCT f2.publisher) AS outlets
       FROM firsts f1 JOIN firsts f2 ON f2.cluster_id = f1.cluster_id AND f2.t BETWEEN f1.t AND f1.t + interval '${BREAKING_WINDOW_MIN} minutes'
       GROUP BY 1, 2)
-    SELECT DISTINCT cluster_id FROM bursts WHERE outlets >= $1 AND t > now() - interval '${BREAKING_FOR_H} hours'`, [BREAKING_OUTLETS]);
-  return new Set(rows.map((r) => String(r.cluster_id)));
+    SELECT cluster_id, max(outlets)::int AS outlets, min(t) AS first_at FROM bursts
+    WHERE outlets >= $1 AND t > now() - interval '${BREAKING_FOR_H} hours' GROUP BY 1`, [minOutlets]);
+  return new Map(rows.map((r) => [String(r.cluster_id), { outlets: r.outlets, firstAt: r.first_at }]));
 }
 const rescore = (r) => { r.score = score(r.parts); };
 
@@ -107,7 +109,7 @@ async function buildFeed(user, tzMin) {
   // shared) in the last 14 days, weighted by how much. A single averaged vector sits *between* two
   // interests (cricket + AI) and matches neither; the nearest centroid matches each.
   const cents = await interestCentroids(user.id);
-  const breaking = await breakingClusters();
+  const breaking = await breakingNow();
   // Saved searches ("Sooryavanshi", "Delhi air"): stories that match get a boost and say why.
   const { rows: saved } = await q(`SELECT query, vec::text AS v FROM saved_searches WHERE user_id = $1 ORDER BY created_at`, [user.id]);
   // Each word as one regex covering its other-script spellings too (Sooryavanshi ↔ सूर्यवंशी).

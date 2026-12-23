@@ -14,6 +14,8 @@ import { q, toSql } from './db.mjs';
 import { loadProfile, applyEvents } from './profile.mjs';
 import { TOPICS } from './topics.mjs';
 import { dataPath } from './paths.mjs';
+import { breakingNow } from './rank.mjs';
+import { CALM_THRESHOLD } from './calm.mjs';
 
 export const SLOTS = ['08:00', '12:30', '17:30', '20:30'];   // user's local time
 const SLOT_WINDOW_MIN = 90;          // a slot can fire during the 90 min after it starts
@@ -201,9 +203,57 @@ async function sendPush(n) {
   if (ok) await q(`UPDATE notifications SET delivered_push_at=now() WHERE id=$1`, [n.id]);
 }
 
-// Called from the ingest loop after each fetch: everyone whose slot is open.
+// ───────── breaking news alerts ─────────
+// Outside the four slots, a story that 10+ outlets publish within an hour may notify — a higher bar
+// than the feed's Breaking label (7). Stored news: one story in a week reached it (Clint Eastwood's
+// death, 15 outlets in an hour). It counts toward the 4-a-day limit and respects: 2 h since the last
+// notification, quiet hours 22:00–07:00 local, the user's languages, hidden topics/sources, calm
+// mode, and the pause after 5 ignored notifications.
+const ALERT_OUTLETS = 10, MAX_PER_DAY = 4, ALERT_GAP_H = 2, QUIET_FROM = 22, QUIET_TO = 7;
+export async function considerBreaking(user, breaking, { now = new Date(), dryRun = false } = {}) {
+  if (!breaking.size) return { skip: 'nothing breaking' };
+  const localHour = new Date(now.getTime() + user.tz * 60e3).getUTCHours();
+  if (localHour >= QUIET_FROM || localHour < QUIET_TO) return { skip: 'quiet hours' };
+  const { rows: recent } = await q(`SELECT article_id, created_at, opened_at, slot FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 10`, [user.id]);
+  if (recent.filter((r) => now - r.created_at < 864e5).length >= MAX_PER_DAY) return { skip: 'daily limit reached' };
+  if (recent[0] && now - recent[0].created_at < ALERT_GAP_H * 36e5) return { skip: 'too soon after the last one' };
+  let misses = 0;
+  for (const r of recent) { if (r.opened_at) break; if (now - r.created_at > MISS_AFTER_H * 36e5) misses++; }
+  if (misses >= PAUSE_AFTER_MISSES && recent[0] && now - recent[0].created_at < PAUSE_DAYS * 864e5) return { skip: 'paused after ignored notifications' };
+  const p = await loadProfile(user.id);
+  const clusters = [...breaking.keys()];
+  // One story per breaking cluster, in the user's languages, with a photo; not hidden, not already
+  // alerted, not read; with calm mode, not distressing.
+  const { rows } = await q(`
+    SELECT DISTINCT ON (a.cluster_id) a.id, a.cluster_id, a.title, a.publisher, a.url, a.topics
+    FROM articles a
+    WHERE a.cluster_id = ANY($1::bigint[]) AND a.lang = ANY($2) AND a.image IS NOT NULL
+      AND NOT (a.topics && $3) AND NOT (a.publisher = ANY($4))
+      AND ($5::real IS NULL OR coalesce(a.distress, 0) < $5)
+      AND NOT EXISTS (SELECT 1 FROM notifications n JOIN articles b ON b.id = n.article_id WHERE n.user_id = $6 AND b.cluster_id = a.cluster_id)
+      AND NOT EXISTS (SELECT 1 FROM events e JOIN articles b ON b.id = e.article_id WHERE e.user_id = $6 AND b.cluster_id = a.cluster_id AND e.type IN ('click', 'dwell'))
+    ORDER BY a.cluster_id, a.published_at`,
+    [clusters, user.langs, p.hiddenTopics, p.hiddenSources, user.calm ? CALM_THRESHOLD : null, user.id]);
+  if (!rows.length) return { skip: 'breaking stories are hidden, read, already sent, or not in the user\'s languages' };
+  const top = rows.sort((a, b) => breaking.get(String(b.cluster_id)).outlets - breaking.get(String(a.cluster_id)).outlets)[0];
+  const outlets = breaking.get(String(top.cluster_id)).outlets;
+  const body = `Breaking · ${outlets} outlets in the last hour · ${top.publisher}`;
+  const slot = `${new Date(now.getTime() + user.tz * 60e3).toISOString().slice(0, 10)}@breaking-${top.cluster_id}`;
+  if (dryRun) return { wouldSend: { title: top.title, body } };
+  const ack = crypto.randomBytes(12).toString('base64url');
+  const { rows: [n] } = await q(`
+    INSERT INTO notifications (user_id, article_id, extra_ids, slot, title, body, url, confidence, ack)
+    VALUES ($1,$2,'{}',$3,$4,$5,$6,1,$7) ON CONFLICT (user_id, slot) DO NOTHING RETURNING *`,
+    [user.id, top.id, slot, top.title, body, top.url, ack]);
+  if (!n) return { skip: 'already sent' };
+  await sendPush(n);
+  return { sent: n };
+}
+
+// Called from the ingest loop after each fetch: everyone whose slot is open, then breaking alerts.
 export async function runNotifications({ now = new Date() } = {}) {
-  const { rows: users } = await q(`SELECT id, tz, langs FROM users WHERE notify_enabled`);
+  const { rows: users } = await q(`SELECT id, tz, langs, calm FROM users WHERE notify_enabled`);
+  const breaking = await breakingNow(ALERT_OUTLETS);
   let sent = 0;
   for (const u of users) {
     if (!openSlot(u.tz, now)) continue;
@@ -211,6 +261,12 @@ export async function runNotifications({ now = new Date() } = {}) {
       const r = await considerUser(u, { now });
       if (r.sent) { sent++; log(`sent to ${u.id.slice(0, 8)}: "${r.sent.title.slice(0, 60)}" (confidence ${r.sent.confidence.toFixed(2)})`); }
     } catch (e) { log('failed for', u.id.slice(0, 8), e.message); }
+  }
+  for (const u of users) {
+    try {
+      const r = await considerBreaking(u, breaking, { now });
+      if (r.sent) { sent++; log(`breaking alert to ${u.id.slice(0, 8)}: "${r.sent.title.slice(0, 60)}"`); }
+    } catch (e) { log('breaking alert failed for', u.id.slice(0, 8), e.message); }
   }
   return sent;
 }
