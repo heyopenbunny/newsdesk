@@ -887,8 +887,9 @@ function miniRow(it, { meta, words } = {}) {
 }
 
 // ───────── search ─────────
-// Inline: the header turns into the search box. The feed stays put until there's something to
-// search for (3+ letters while typing, 2+ with Enter); then results take its place, and clearing
+// Inline: the header turns into the search box. Typing only offers completions; the search runs on
+// Enter or when a suggestion is picked (half-typed words like "tru" found nothing). Then results
+// take the feed's place, and clearing
 // the box, ×, Esc or Back brings the feed back where it was. While typing, a dropdown completes
 // words and names from recent headlines, followed searches first. Misspellings are corrected
 // ("Showing results for …"). A search, or the topic a query names, can be followed.
@@ -914,7 +915,7 @@ function openSearch(initial = '') {
   }
   searchInput.value = initial;
   if (document.activeElement === searchInput) updateSuggestions(); else searchInput.focus();   // focus → suggestions
-  if (initial) runSearch({ force: true });
+  if (initial) runSearch();
 }
 function showResultsView() {
   if (!view.hidden) { feedScroll = scrollY; view.hidden = true; searchView.hidden = false; scrollTo(0, 0); }
@@ -952,7 +953,7 @@ function pickSuggestion(text) {
   searchInput.value = text;
   hideSuggestions();
   clearTimeout(searchTimer);
-  runSearch({ force: true });
+  runSearch();
 }
 async function updateSuggestions() {
   const text = searchInput.value;
@@ -983,7 +984,6 @@ async function updateSuggestions() {
 }
 
 // ── results ──
-const LIVE_MIN = 3;             // live search starts at 3 letters ("so", "soo" were noise); Enter: 2
 function searchSkeleton() {
   showResultsView();
   if (searchView.querySelector('.search-results')) { searchView.querySelector('.search-list')?.classList.add('loading'); return; }
@@ -997,9 +997,9 @@ function highlight(text, words) {
   const re = new RegExp(`(${words.map((w) => (/^[a-z0-9]+$/.test(w) ? `\\b${esc(w)}[\\p{L}\\p{N}]*` : esc(w))).join('|')})`, 'giu');
   return text.split(re).map((part, i) => (i % 2 ? h('mark', { text: part }) : part));
 }
-async function runSearch({ force = false } = {}) {
+async function runSearch() {
   const text = searchInput.value.trim();
-  if ([...text].length < (force ? 2 : LIVE_MIN)) { if (!text) showFeedView(); return; }
+  if ([...text].length < 2) { if (!text) showFeedView(); return; }
   const my = ++searchSeq;
   searchAbort?.abort(); searchAbort = new AbortController();
   searchSkeleton();
@@ -1052,7 +1052,7 @@ async function runSearch({ force = false } = {}) {
   }
   head.append(count, (r.topic || r.canFollow) ? follow : '');
   const fixedNote = r.correctedFrom ? h('p', { class: 'search-fixed' }, 'Showing results for ', h('b', { text: q }), ' · ',
-    h('button', { class: 'link-inline', text: `Search “${r.correctedFrom}” instead`, onclick: () => { searchInput.value = r.correctedFrom; runSearch({ force: true }); } })) : null;
+    h('button', { class: 'link-inline', text: `Search “${r.correctedFrom}” instead`, onclick: () => { searchInput.value = r.correctedFrom; runSearch(); } })) : null;
   const hiddenNote = r.topic?.hidden ? h('p', { class: 'note', text: `You've hidden ${r.topic.label} — its stories are left out. Unhide it under 👤.` }) : null;
   const list = r.items.length
     ? h('div', { class: 'search-list' }, ...r.items.map((it) => miniRow(it, { words: r.words })))
@@ -1065,8 +1065,7 @@ async function runSearch({ force = false } = {}) {
 searchInput.addEventListener('input', () => {
   clearTimeout(searchTimer); clearTimeout(suggestTimer);
   suggestTimer = setTimeout(updateSuggestions, 120);
-  if (!searchInput.value.trim()) { suggestSeq++; showFeedView(); return; }
-  searchTimer = setTimeout(runSearch, 450);
+  if (!searchInput.value.trim()) { suggestSeq++; showFeedView(); }        // cleared: the feed is back
 });
 searchInput.addEventListener('focus', () => { if (searchOpen) updateSuggestions(); });
 searchInput.addEventListener('blur', () => setTimeout(hideSuggestions, 0));
@@ -1077,7 +1076,7 @@ searchInput.addEventListener('keydown', (e) => {
   else if (e.key === 'Enter') {
     e.preventDefault();
     if (open && suggestActive >= 0) pickSuggestion(suggestItems[suggestActive].t);
-    else { hideSuggestions(); clearTimeout(searchTimer); runSearch({ force: true }); }
+    else { hideSuggestions(); clearTimeout(searchTimer); runSearch(); }
   } else if (e.key === 'Escape') {
     e.preventDefault(); e.stopPropagation();
     if (open) hideSuggestions();                                                    // 1st: dropdown
