@@ -882,62 +882,100 @@ function miniRow(it, { meta } = {}) {
 }
 
 // ───────── search ─────────
-// Inline: the header turns into the search box; results replace the feed below while you type,
-// and closing (× or Esc) brings the feed back exactly where it was. Any language, last two weeks.
-// A search can be followed: matching stories then rise in the feed.
+// Inline: the header turns into the search box. The feed stays put until there's something to
+// search for; then results take its place, and clearing the box (or ×, or Esc) brings the feed back
+// where it was. While typing, a dropdown completes words and names from recent headlines, with the
+// user's followed searches first. Any language, last two weeks; a search can be followed.
 const searchInput = document.getElementById('search-input');
 const searchView = document.getElementById('search-view');
-let searchOpen = false, searchSeq = 0, searchTimer, savedSearchList = [], feedScroll = 0;
+let searchOpen = false, searchSeq = 0, searchTimer, suggestTimer, suggestSeq = 0, savedSearchList = [], feedScroll = 0;
+const suggestBox = h('div', { class: 'suggest-box', role: 'listbox', id: 'suggest-box', hidden: true });
+document.body.append(suggestBox);
+searchInput.setAttribute('aria-controls', 'suggest-box');
+searchInput.setAttribute('aria-autocomplete', 'list');
+
 function openSearch(initial = '') {
   if (!userId) return;
   if (!searchOpen) {
     searchOpen = true;
-    if (location.hash) location.hash = '';               // search sits over the feed
-    feedScroll = scrollY;
+    if (location.hash) location.hash = '';
     bar.classList.add('searching');
     document.getElementById('bar-search').hidden = false;
     document.getElementById('search-close').hidden = false;
-    view.hidden = true; searchView.hidden = false;
-    scrollTo(0, 0);
-    api(`/api/users/${userId}`).then((u) => { savedSearchList = u.searches || []; if (!searchInput.value.trim()) drawSearch(); }).catch(() => {});
+    api(`/api/users/${userId}`).then((u) => { savedSearchList = u.searches || []; }).catch(() => {});
   }
   searchInput.value = initial;
   searchInput.focus();
-  drawSearch();
-  if (initial) runSearch();
+  if (initial) runSearch(); else updateSuggestions();
+}
+function showResultsView() {
+  if (!view.hidden) { feedScroll = scrollY; view.hidden = true; searchView.hidden = false; scrollTo(0, 0); }
+}
+function showFeedView() {
+  searchSeq++;
+  if (view.hidden) { searchView.hidden = true; searchView.replaceChildren(); view.hidden = false; scrollTo(0, feedScroll); }
+  if (feed && feed.loadedAt === 0) refreshFeed({ quiet: true });   // a search was followed: show its matches
 }
 function closeSearch() {
   if (!searchOpen) return;
-  searchOpen = false; searchSeq++;
-  clearTimeout(searchTimer);
+  searchOpen = false;
+  clearTimeout(searchTimer); clearTimeout(suggestTimer);
+  hideSuggestions();
   bar.classList.remove('searching');
   document.getElementById('bar-search').hidden = true;
   document.getElementById('search-close').hidden = true;
   searchInput.value = '';
-  searchView.hidden = true; searchView.replaceChildren();
-  view.hidden = false;
-  scrollTo(0, feedScroll);
-  if (feed && feed.loadedAt === 0) refreshFeed({ quiet: true });   // a search was followed: show its matches
+  showFeedView();
 }
-// Empty box: the searches you follow (tap to run) and a hint.
-function drawSearch() {
-  if (searchInput.value.trim()) return;
-  searchView.replaceChildren(h('section', { class: 'panel search-panel' },
-    savedSearchList.length
-      ? h('div', {}, h('h2', { text: 'Searches you follow' }),
-          h('div', { class: 'chips' }, ...savedSearchList.map((s) => h('button', { class: 'chip', onclick: () => { searchInput.value = s.query; runSearch(); } }, s.query))))
-      : null,
-    h('p', { class: 'note', text: 'Search the last two weeks in any of your languages — a name, place or subject. Follow a search and matching stories rise in your feed.' })));
+
+// ── autocomplete ──
+let suggestItems = [], suggestActive = -1;
+function hideSuggestions() { suggestBox.hidden = true; suggestActive = -1; searchInput.removeAttribute('aria-activedescendant'); }
+function markSuggestion(i) {
+  suggestActive = i;
+  [...suggestBox.children].forEach((el, k) => el.setAttribute('aria-selected', String(k === i)));
+  if (i >= 0) searchInput.setAttribute('aria-activedescendant', `sg-${i}`); else searchInput.removeAttribute('aria-activedescendant');
 }
+function pickSuggestion(text) {
+  searchInput.value = text;
+  hideSuggestions();
+  clearTimeout(searchTimer);
+  runSearch();
+}
+async function updateSuggestions() {
+  const text = searchInput.value;
+  const my = ++suggestSeq;
+  let r;
+  try { r = await api(`/api/suggest?user=${encodeURIComponent(userId)}&q=${encodeURIComponent(text)}`); } catch { return; }
+  if (my !== suggestSeq || !searchOpen || document.activeElement !== searchInput) return;
+  suggestItems = [...r.followed.map((t) => ({ t, followed: true })), ...r.words.map((t) => ({ t }))];
+  if (!suggestItems.length) return hideSuggestions();
+  const typed = text.trim().toLowerCase();
+  // The part already typed stays plain; the completion is bold, as in most search boxes.
+  const label = (t) => {
+    const i = typed ? t.toLowerCase().indexOf(typed) : -1;
+    return i < 0 ? [h('b', { text: t })] : [t.slice(0, i), h('span', { class: 'typed', text: t.slice(i, i + typed.length) }), h('b', { text: t.slice(i + typed.length) })];
+  };
+  suggestBox.replaceChildren(
+    ...(text.trim() ? [] : [h('div', { class: 'suggest-head', text: 'Searches you follow' })]),
+    ...suggestItems.map((s, i) => h('div', {
+      class: `suggest-item${s.followed ? ' followed' : ''}`, role: 'option', id: `sg-${i}`, 'aria-selected': 'false',
+      onpointerdown: (e) => { e.preventDefault(); pickSuggestion(s.t); },   // before the input loses focus
+    }, svg(s.followed ? ICON.bookmark : ICON.search, 16), h('span', { class: 'suggest-text' }, ...label(s.t)))));
+  suggestActive = -1;
+  suggestBox.hidden = false;
+}
+
 async function runSearch() {
   const text = searchInput.value.trim();
-  if (text.length < 2) { searchSeq++; drawSearch(); return; }
+  if (text.length < 2) { showFeedView(); return; }
   const my = ++searchSeq;
   searchView.querySelector('.saved-list')?.classList.add('loading');
   let r;
   try { r = await api(`/api/search?user=${encodeURIComponent(userId)}&q=${encodeURIComponent(text)}`); }
-  catch { if (my === searchSeq) searchView.replaceChildren(h('section', { class: 'panel search-panel' }, h('p', { class: 'note', text: "Couldn't search right now." }))); return; }
+  catch { if (my === searchSeq) { showResultsView(); searchView.replaceChildren(h('section', { class: 'panel search-panel' }, h('p', { class: 'note', text: "Couldn't search right now." }))); } return; }
   if (my !== searchSeq || !searchOpen) return;
+  showResultsView();
   const followBtn = h('button', { class: 'btn follow-search' });
   const setFollow = (isSaved) => {
     followBtn.textContent = isSaved ? `Following “${text}”` : `Follow “${text}”`;
@@ -964,10 +1002,27 @@ async function runSearch() {
       : [h('p', { class: 'note', text: `Nothing about “${text}” in the last two weeks.` })]))));
   scrollTo(0, 0);
 }
-searchInput.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 300); });
+searchInput.addEventListener('input', () => {
+  clearTimeout(searchTimer); clearTimeout(suggestTimer);
+  suggestTimer = setTimeout(updateSuggestions, 120);
+  searchTimer = setTimeout(runSearch, 400);
+});
+searchInput.addEventListener('focus', () => { if (searchOpen) updateSuggestions(); });
+searchInput.addEventListener('blur', () => setTimeout(hideSuggestions, 0));
 searchInput.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') { clearTimeout(searchTimer); runSearch(); }
-  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (searchInput.value) { searchInput.value = ''; drawSearch(); } else closeSearch(); }
+  const open = !suggestBox.hidden && suggestItems.length;
+  if (e.key === 'ArrowDown' && open) { e.preventDefault(); markSuggestion((suggestActive + 1) % suggestItems.length); }
+  else if (e.key === 'ArrowUp' && open) { e.preventDefault(); markSuggestion(suggestActive <= 0 ? suggestItems.length - 1 : suggestActive - 1); }
+  else if (e.key === 'Enter') {
+    e.preventDefault();
+    if (open && suggestActive >= 0) pickSuggestion(suggestItems[suggestActive].t);
+    else { hideSuggestions(); clearTimeout(searchTimer); runSearch(); }
+  } else if (e.key === 'Escape') {
+    e.preventDefault(); e.stopPropagation();
+    if (open) hideSuggestions();                                   // 1st: close the dropdown
+    else if (searchInput.value) { searchInput.value = ''; showFeedView(); }   // 2nd: clear
+    else closeSearch();                                            // 3rd: close search
+  }
 });
 document.getElementById('search-close').onclick = closeSearch;
 

@@ -8,6 +8,7 @@ import { q, migrate, toSql } from './db.mjs';
 import { applyEvents, loadProfile, resetProfile } from './profile.mjs';
 import { feedPage } from './rank.mjs';
 import { queryVec, terms, searchArticles } from './search.mjs';
+import { suggest } from './suggest.mjs';
 import { probeImageSize, upgradeImageUrl } from './image-size.mjs';
 import { TOPICS, TOPIC_IDS } from './topics.mjs';
 import { LANGUAGES, LANG_IDS } from './languages.mjs';
@@ -58,6 +59,19 @@ app.get('/api/search', async (req, reply) => {
     hiddenSources: p.hiddenSources, hiddenTopics: p.hiddenTopics, limit: Math.min(Number(req.query.limit) || 30, 60) });
   const saved = (await savedSearches(u.id)).some((s) => s.query.toLowerCase() === text.toLowerCase());
   return { items: items.map(({ cluster_id, sim, hits, ...it }) => it), saved };
+});
+
+// Autocomplete: the user's followed searches that match first, then words and names from the
+// week's headlines. With an empty box, just the followed searches.
+app.get('/api/suggest', async (req, reply) => {
+  const u = await getUser(req.query.user, req);
+  if (!u) return reply.code(404).send({ error: 'unknown user' });
+  const text = String(req.query.q ?? '').slice(0, 80);
+  const mine = (await savedSearches(u.id)).map((x) => x.query)
+    .filter((x) => !text.trim() || x.toLowerCase().startsWith(text.trim().toLowerCase()));
+  const words = text.trim().length >= 2 ? await suggest(text, 8) : [];
+  const seen = new Set(mine.map((x) => x.toLowerCase()));
+  return { followed: mine.slice(0, 5), words: words.filter((w) => !seen.has(w.toLowerCase())).slice(0, 6 - Math.min(mine.length, 3)) };
 });
 
 app.post('/api/users/:id/searches', async (req, reply) => {
@@ -302,5 +316,5 @@ app.get('/api/stats', async () => {
 
 await app.listen({ port: PORT, host: '127.0.0.1' });
 // Load the language model now, not on the first search (that took a few seconds and showed nothing).
-setTimeout(() => queryVec('warm up').catch(() => {}), 1000);
+setTimeout(() => { queryVec('warm up').catch(() => {}); suggest('warm up').catch(() => {}); }, 1000);
 console.log(`newsdesk on http://127.0.0.1:${PORT}`);
