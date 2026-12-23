@@ -7,6 +7,7 @@ import fastifyStatic from '@fastify/static';
 import { q, migrate } from './db.mjs';
 import { applyEvents, loadProfile, resetProfile } from './profile.mjs';
 import { feedPage } from './rank.mjs';
+import { probeImageSize, upgradeImageUrl } from './image-size.mjs';
 import { TOPICS, TOPIC_IDS } from './topics.mjs';
 import { LANGUAGES, LANG_IDS } from './languages.mjs';
 import { authUser, registerAuthRoutes } from './auth.mjs';
@@ -85,8 +86,39 @@ app.get('/api/feed', async (req, reply) => {
   const tz = Math.max(-720, Math.min(840, Number(req.query.tz) || 0));
   const session = String(req.query.session || u.id).slice(0, 64);
   if (req.query.tz !== undefined && tz !== u.tz) await q(`UPDATE users SET tz=$2 WHERE id=$1`, [u.id, tz]);
-  return feedPage(u, { session, offset, limit, tz });
+  const page = await feedPage(u, { session, offset, limit, tz });
+  await measureLeadPhotos(page.items);
+  return page;
 });
+
+// The first card of each day is shown big only if its photo is known to be wide enough. Photos of
+// brand-new stories may not be measured yet (the collector does that in batches), so measure the
+// few that could become a big card right now, with a tight time limit.
+const LEAD_LOOKAHEAD = 5, MIN_W = 300, MIN_H = 170;
+async function measureLeadPhotos(items) {
+  const todo = [];
+  items.forEach((it, i) => {
+    if (i && it.day === items[i - 1].day) return;
+    for (let k = i; k < Math.min(i + LEAD_LOOKAHEAD, items.length); k++) {
+      if (items[k].imageW == null && items[k].image && !todo.includes(items[k])) todo.push(items[k]);
+    }
+  });
+  if (!todo.length) return;
+  const drop = new Set();
+  await Promise.all(todo.map(async (it) => {
+    let url = it.image, size = await probeImageSize(url, { timeoutMs: 1200 });
+    const better = upgradeImageUrl(url);
+    if (better !== url) {
+      const s2 = await probeImageSize(better, { timeoutMs: 1200 });
+      if (s2 && (!size || s2.w > size.w)) { url = better; size = s2; }
+    }
+    if (!size) return;                                   // unknown: leave it for the collector
+    it.image = url; it.imageW = size.w;
+    if (size.w < MIN_W || size.h < MIN_H) drop.add(it);
+    await q(`UPDATE articles SET image=$2, image_w=$3, image_h=$4, image_checked=true WHERE id=$1`, [it.id, url, size.w, size.h]);
+  }));
+  if (drop.size) items.splice(0, items.length, ...items.filter((it) => !drop.has(it)));
+}
 
 // Batched from the client (sendBeacon on page hide, or every few seconds).
 app.post('/api/events', async (req, reply) => {
@@ -153,7 +185,8 @@ app.get('/api/stats', async () => {
     (SELECT count(*)::int FROM articles WHERE embedding IS NULL) AS pending_embed,
     (SELECT count(*)::int FROM articles WHERE lang='hi') AS hindi,
     (SELECT count(DISTINCT cluster_id)::int FROM articles) AS stories,
-    (SELECT max(fetched_at) FROM articles) AS last_fetch`);
+    (SELECT max(fetched_at) FROM articles) AS last_fetch,
+    (SELECT max(fetched_at) FROM articles WHERE embedding IS NOT NULL) AS last_ready`);   // newest article the feed can show
   return s;
 });
 

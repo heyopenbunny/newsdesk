@@ -165,6 +165,7 @@ addEventListener('pagehide', () => { runPendingHide(); flush(true); });
 // while the popup was visible and focused.
 let reader = null;
 function openStory(item, { fromNotification = false } = {}) {
+  markSeen(item.id);
   const url = safeUrl(item.url);
   if (!url) return;
   if (reader) closeStory(false);
@@ -256,8 +257,43 @@ addEventListener('nd:story-native', () => {
 });
 addEventListener('nd:close-story', () => closeStory(true));
 addEventListener('nd:shown', (e) => {                              // popup shown again
-  if (feed && !reader && (e.detail?.hiddenMs || 0) > AUTO_REFRESH_AFTER_MS && scrollY < 200) refreshFeed({ quiet: true });
+  if (feed && !reader && (e.detail?.hiddenMs || 0) > AUTO_REFRESH_AFTER_MS && scrollY < 200) refreshFeed({ quiet: true }).then(waitForFresh);
 });
+// A browser tab left open for a long time does the same when it comes back.
+document.addEventListener('visibilitychange', () => {
+  if (IN_APP || document.visibilityState !== 'visible' || !feed || reader || scrollY >= 200) return;
+  if (Date.now() - feed.loadedAt > AUTO_REFRESH_AFTER_MS) refreshFeed({ quiet: true }).then(waitForFresh);
+});
+
+// ───────── catching up after sleep ─────────
+// If the collector hasn't fetched for a while (the laptop was asleep or just booted), say so and
+// refresh by itself once a fresh fetch has been processed — instead of showing yesterday's feed.
+const STALE_FETCH_MS = 15 * 60e3;
+let waitingFresh = false;
+async function waitForFresh() {
+  if (waitingFresh || !feed) return;
+  let s;
+  try { s = await api('/api/stats'); } catch { return; }
+  // last_ready: newest article that's been processed (only those can be shown). After a long
+  // sleep the catch-up fetch brings thousands, which take a few minutes to process.
+  const last = Date.parse(s.last_ready || 0);
+  if (Date.now() - last < STALE_FETCH_MS) return;
+  waitingFresh = true;
+  toast("Getting today's news…", null, 60e3);
+  try {
+    for (let i = 0; i < 60; i++) {                                  // up to 10 minutes
+      await new Promise((r) => setTimeout(r, 10e3));
+      try { s = await api('/api/stats'); } catch { continue; }
+      if (Date.now() - Date.parse(s.last_ready || 0) < STALE_FETCH_MS && s.pending_embed < 100) {
+        if (!reader) await refreshFeed();                           // toasts "N new stories"
+        else feed.loadedAt = 0;                                     // refresh when the reader closes
+        return;
+      }
+      if (i % 5 === 4) toast("Getting today's news…", null, 60e3);
+    }
+    toast("Couldn't get fresh news — check your connection", { label: 'Retry', run: () => refreshFeed() }, 5000);
+  } finally { waitingFresh = false; }
+}
 
 // ───────── hide with undo ─────────
 let pendingHide = null;
@@ -309,14 +345,14 @@ async function shareStory(item, opener) {
     [ICON.mail, 'Email', () => window.open(`mailto:?subject=${q(item.title || 'Story')}&body=${q(url)}`, '_blank')],
   ];
   const close = () => { menuRoot.replaceChildren(); sheetClosed(); if (opener?.isConnected) opener.focus({ preventScroll: true }); };
-  const sheet = h('div', { class: 'sheet', role: 'menu', 'aria-label': 'Share story' },
-    h('div', { class: 'why', lang: item.lang, text: item.title || url }),
-    targets.map(([icon, label, run]) => h('button', { role: 'menuitem', onclick: () => { menuRoot.replaceChildren(); sheetClosed(); run(); } }, svg(icon), h('span', { text: label }))));
+  const sheet = h('div', { class: 'sheet share', role: 'menu', 'aria-label': 'Share story' },
+    h('div', { class: 'why' }, h('div', { class: 'sheet-title', lang: item.lang, text: item.title || url })),
+    h('div', { class: 'share-row' }, targets.map(([icon, label, run]) => h('button', { role: 'menuitem', onclick: () => { menuRoot.replaceChildren(); sheetClosed(); run(); } }, h('span', { class: 'disc' }, svg(icon)), h('span', { text: label })))));
   sheet.addEventListener('keydown', (e) => {
     const items = [...sheet.querySelectorAll('[role="menuitem"]')];
     const i = items.indexOf(document.activeElement);
-    if (e.key === 'ArrowDown') { items[(i + 1) % items.length].focus(); e.preventDefault(); }
-    else if (e.key === 'ArrowUp') { items[(i - 1 + items.length) % items.length].focus(); e.preventDefault(); }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') { items[(i + 1) % items.length].focus(); e.preventDefault(); }
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') { items[(i - 1 + items.length) % items.length].focus(); e.preventDefault(); }
     else if (e.key === 'Tab') e.preventDefault();
   });
   toastRoot.replaceChildren();
@@ -336,7 +372,7 @@ function openMenu(item, cardEl, opener) {
   const act = (fn) => () => { menuRoot.replaceChildren(); fn(); flush(); };
   const mi = (icon, text, fn) => h('button', { role: 'menuitem', onclick: act(fn) }, svg(icon), h('span', { lang: item.lang, text }));
   const sheet = h('div', { class: 'sheet', role: 'menu', 'aria-label': 'Story options' },
-    h('div', { class: 'why' }, item.reason ? `Why you're seeing this: ${item.reason}` : item.publisher),
+    h('div', { class: 'why' }, h('div', { class: 'sheet-title', lang: item.lang, text: item.title }), item.reason ? `Why you're seeing this: ${item.reason}` : item.publisher),
     mi(ICON.bookmark, 'Save', () => { track('save', item.id); toast('Saved'); }),
     mi(ICON.share, 'Share', () => shareStory(item, opener)),
     h('hr'),
@@ -390,12 +426,23 @@ function usefulSummary(item) {
   const tw = new Set(wordsOf(item.title));
   return sw.filter((w) => !tw.has(w)).length >= 6;
 }
+// Stories already opened look read (dimmed headline), like visited links. Kept on this device.
+const seen = new Set(JSON.parse(localStorage.getItem('nd.seen') || '[]'));
+function markSeen(id) {
+  id = String(id);
+  if (seen.has(id)) return;
+  seen.add(id);
+  localStorage.setItem('nd.seen', JSON.stringify([...seen].slice(-600)));
+  document.querySelector(`.card[data-id="${CSS.escape(id)}"]`)?.classList.add('seen');
+}
+
 function card(item, lead) {
   const url = safeUrl(item.url);
   const img = safeUrl(item.image);
   const onClick = (e) => {
     if (IN_APP) { e.preventDefault(); openStory(item); return; }
     track('click', item.id);
+    markSeen(item.id);
     reading = { id: item.id, at: Date.now() };
     flush();
   };
@@ -409,9 +456,11 @@ function card(item, lead) {
   });
   const showOutlets = item.outlets > 1 && !/sources/.test(item.reason || '');
   // Time and coverage as small icons (tooltips + screen-reader labels carry the words).
+  // "5h · +3 sources" in plain words: no icons to decode.
+  const more = item.outlets - 1;
   const when = () => h('span', { class: 'when' },
-    h('span', { class: 'ic', title: new Date(item.publishedAt).toLocaleString(), 'aria-label': `${ago(item.publishedAt)} ago` }, svg(ICON.clock, 12), ago(item.publishedAt)),
-    showOutlets ? h('span', { class: 'ic', title: `Also covered by ${item.outlets - 1} more ${item.outlets === 2 ? 'source' : 'sources'}`, 'aria-label': `${item.outlets - 1} more sources` }, svg(ICON.layers, 12), String(item.outlets - 1)) : null);
+    h('span', { title: new Date(item.publishedAt).toLocaleString(), 'aria-label': `${ago(item.publishedAt)} ago` }, ago(item.publishedAt)),
+    showOutlets ? h('span', { class: 'more', title: `Also covered by ${more} more ${more === 1 ? 'source' : 'sources'}` }, `+${more} ${more === 1 ? 'source' : 'sources'}`) : null);
   const image = h('img', {
     src: img, alt: '', loading: lead ? 'eager' : 'lazy', decoding: 'async', referrerpolicy: 'no-referrer',
     // Photos the server couldn't measure are checked here: a blurry one drops its story too.
@@ -425,19 +474,21 @@ function card(item, lead) {
   });
   const title = h('h3', { class: 'card-title', lang: item.lang, text: item.title });
   const explore = item.reason === 'Something new for you';
-  const el = h('article', { class: `card ${lead ? 'lead' : 'row'}`, 'data-id': item.id },
+  const el = h('article', { class: `card ${lead ? 'lead' : 'row'}${seen.has(String(item.id)) ? ' seen' : ''}`, 'data-id': item.id, title: item.reason || '' },
     lead
       ? h('a', { class: 'card-link', href: url, target: '_blank', rel: 'noopener noreferrer', onclick: onClick, onpointerdown: warmUp, onpointerenter: hoverIntent, onpointerleave: () => clearTimeout(hoverTimer) },
           h('div', { class: 'img-wrap' }, image,
             h('div', { class: 'overlay' }, h('span', { class: 'pub', text: item.publisher }), when())),
           h('div', { class: 'body' }, title, usefulSummary(item) ? h('p', { class: 'summary', lang: item.lang, text: item.summary }) : null))
       : h('a', { class: 'card-link', href: url, target: '_blank', rel: 'noopener noreferrer', onclick: onClick, onpointerdown: warmUp, onpointerenter: hoverIntent, onpointerleave: () => clearTimeout(hoverTimer) },
-          h('div', { class: 'text' },
-            h('div', { class: 'meta' }, h('span', { class: 'pub', text: item.publisher }), when()),
-            title),
+          h('div', { class: 'text' }, title),
           h('div', { class: 'img-wrap' }, image)),
     h('div', { class: 'foot' },
-      h('span', { class: `reason${explore ? ' explore' : ''}`, title: item.reason || '' }, svg(ICON.spark, 12), h('span', { text: item.reason || '' })),
+      // Row cards: the headline leads; source and time sit quietly down here (the lead card shows
+      // them on its photo).
+      lead ? h('span', { class: 'src' }) : h('span', { class: 'src' }, h('span', { class: 'pub', text: item.publisher }), when()),
+      // Why it's here: the card's hover tooltip (and the ⋯ sheet). Only "something new" gets a mark.
+      explore ? h('span', { class: 'reason explore', 'aria-label': item.reason }, svg(ICON.spark, 12)) : null,
       h('div', { class: 'actions' }, likeBtn,
         h('button', { class: 'icon-btn', 'aria-label': 'More options', 'aria-haspopup': 'menu', onclick: (e) => openMenu(item, el, e.currentTarget) }, svg(ICON.more)))),
   );
@@ -468,7 +519,7 @@ function renderItems(items) {
   for (let i = 0; i < items.length; i++) {
     const newDay = items[i].day !== (i ? items[i - 1].day : feed.lastDay);
     if (!newDay || leadable(items[i])) continue;
-    const j = [i + 1, i + 2].find((k) => items[k] && items[k].day === items[i].day && leadable(items[k]));
+    const j = [i + 1, i + 2, i + 3, i + 4].find((k) => items[k] && items[k].day === items[i].day && leadable(items[k]));
     if (j) items.splice(i, 0, items.splice(j, 1)[0]);
   }
   const frag = document.createDocumentFragment();
@@ -560,6 +611,7 @@ async function showFeed() {
     if (feed === f) { f.loading = false; armPrefetch(); }
     setRefreshing(false);
   }
+  if (feed === f) waitForFresh();      // just booted / woke up: fresh news is on its way
 }
 
 // Refresh: keep the current cards until the new list arrives, then swap and report what changed.
@@ -779,8 +831,7 @@ async function showMe() {
   const max = Math.max(1, ...me.profile.topTopics.map((t) => Math.abs(t.score)));
   const rows = (list, label) => list.length
     ? list.map((t) => h('div', { class: 'row-item' },
-        h('div', { class: 'grow' }, h('div', { text: label(t) }), h('div', { class: 'bar-meter', style: `width:${Math.max(4, (Math.max(t.score, 0) / max) * 100)}%` })),
-        h('span', { class: 'score', text: String(t.score) })))
+        h('div', { class: 'grow' }, h('div', { text: label(t) }), h('div', { class: 'bar-meter', style: `width:${Math.max(4, (Math.max(t.score, 0) / max) * 100)}%` }))))
     : [h('p', { class: 'note', text: 'Nothing yet — read a few stories.' })];
   const hidden = [...me.profile.hiddenTopics, ...me.profile.hiddenSources];
   // Segmented control; an option given an icon shows only the icon (label → tooltip + aria-label).
@@ -792,29 +843,33 @@ async function showMe() {
       h('button', { class: 'icon-btn', 'aria-label': 'Back to feed', title: 'Back to feed', onclick: () => { location.hash = ''; } }, svg(ICON.back, 22)),
       h('h1', { text: 'Your interests' })),
     h('p', { text: `Learned from ${me.profile.events} interactions. Recent reading counts most; older interests fade over about a week.` }),
-    h('h2', {}, 'Topics ', h('span', { class: 'sub', text: '· tick to follow · bars show what you read' })),
-    topicList(topics, me.profile.topTopics, myTopics, saveTopics),
-    h('h2', { text: 'Sources you read' }), ...rows(me.profile.topSources, (t) => t.key),
-    hidden.length ? h('div', {},
-      h('h2', { text: 'Hidden' }), h('p', { class: 'note', text: hidden.join(', ') }),
-      h('div', { class: 'btn-row' }, h('button', { class: 'btn', text: 'Unhide all', onclick: async () => { await api(`/api/users/${userId}`, { method: 'PATCH', body: { unhide: true } }); toast('Everything is visible again'); showMe(); } }))) : null,
-
     h('h2', { text: 'Languages' }),
     languageGrid(languages, myLangs, saveLangs),
 
+    h('h2', { text: 'Topics' }),
+    h('div', { class: 'list-key', 'aria-hidden': 'true' }, h('span', { text: 'Bar = how much you read it lately' }), h('span', { text: 'Follow' })),
+    topicList(topics, me.profile.topTopics, myTopics, saveTopics),
+
     h('h2', { text: 'Notifications' }),
     h('p', { class: 'note', text: `Up to 4 a day (${me.notify.slots.join(', ')}), only for a fresh story we're confident you'll like. Ignored ones make us pickier.` }),
-    me.notify.enabled ? h('p', { class: 'note notify-status' }, me.notify.reads >= me.notify.needed
-      ? `Active — you've read ${me.notify.reads} stories for ${me.notify.readSecs}+ seconds.`
-      : `Starts after you've read ${me.notify.needed} stories for ${me.notify.readSecs}+ seconds — ${me.notify.reads} so far.`) : null,
+    me.notify.enabled ? h('p', { class: `note notify-status ${me.notify.reads >= me.notify.needed ? 'on' : 'waiting'}` }, me.notify.reads >= me.notify.needed
+      ? 'On — we have enough reading to pick well.'
+      : `Starts after ${me.notify.needed} stories read for ${me.notify.readSecs}+ seconds — ${me.notify.reads} so far.`) : null,
     h('div', { class: 'btn-row' },
-      seg(me.notify.enabled ? 'on' : 'off', [['on', 'Notifications on', ICON.bell], ['off', 'Notifications off', ICON.bellOff]], async (v) => { await api(`/api/users/${userId}`, { method: 'PATCH', body: { notify: v === 'on' } }); showMe(); }, 'Notifications'),
+      seg(me.notify.enabled ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], async (v) => { await api(`/api/users/${userId}`, { method: 'PATCH', body: { notify: v === 'on' } }); showMe(); }, 'Notifications'),
       me.notify.enabled && pushSupported() && Notification.permission !== 'granted' && !IN_APP
         ? h('button', { class: 'btn', text: 'Also notify me in this browser', onclick: async () => { if (await enablePush()) { toast('Browser notifications on'); showMe(); } } })
         : null),
 
     h('h2', { text: 'Appearance' }),
-    seg(theme(), [['system', 'Match system', ICON.monitor], ['light', 'Light', ICON.sun], ['dark', 'Dark', ICON.moon]], (v) => { localStorage.setItem('nd.theme', v); applyTheme(v); showMe(); }, 'Theme'),
+    seg(theme(), [['system', 'Auto'], ['light', 'Light'], ['dark', 'Dark']], (v) => { localStorage.setItem('nd.theme', v); applyTheme(v); showMe(); }, 'Theme'),
+
+    h('h2', { text: 'Sources you read most' }),
+    h('p', { class: 'note', text: "To stop seeing a source, use ⋯ on one of its stories." }),
+    ...rows(me.profile.topSources, (t) => t.key),
+    hidden.length ? h('div', {},
+      h('h2', { text: 'Hidden' }), h('p', { class: 'note', text: hidden.join(', ') }),
+      h('div', { class: 'btn-row' }, h('button', { class: 'btn', text: 'Unhide all', onclick: async () => { await api(`/api/users/${userId}`, { method: 'PATCH', body: { unhide: true } }); toast('Everything is visible again'); showMe(); } }))) : null,
 
     me.account || cfg.googleClientId ? h('h2', { text: 'Account' }) : null,
     me.account
@@ -842,7 +897,6 @@ function topicList(topics, learned, followed, onChange) {
       h('span', { class: 'names' },
         h('span', { class: 'en' }, t.label, h('span', { class: 'hi', lang: 'hi', text: ` · ${t.hi}` })),
         s > 0 ? h('span', { class: 'bar-meter', style: `width:${Math.max(4, (s / max) * 100)}%` }) : null),
-      h('span', { class: 'score', text: s > 0 ? String(s) : '' }),
       h('span', { class: 'tick' }, svg(CHECK, 14)));
     row.onclick = () => {
       followed.has(t.id) ? followed.delete(t.id) : followed.add(t.id);

@@ -144,12 +144,27 @@ export async function prune() {
   return r.rowCount;
 }
 
+// Stand-in photos: a publisher's logo or "default" picture used for every story it has no photo
+// for (e.g. Navbharat Times' masthead on 170 stories). A story with one has no real photo, and
+// stories without a photo aren't shown — so clear it. Caught by the same picture being used for
+// several different stories (names don't work: some sites keep real photos under /logo/).
+export async function dropGenericImages() {
+  const r = await q(`UPDATE articles SET image = NULL, image_w = NULL, image_h = NULL
+    WHERE image IN (SELECT image FROM articles WHERE image IS NOT NULL AND published_at > now() - interval '7 days'
+                    GROUP BY image HAVING count(DISTINCT title) >= 4)`);
+  return r.rowCount;
+}
+
 export async function cycle() {
   const t = Date.now();
   const f = await fetchAll();
   log(`fetched ${f.feeds} feeds, +${f.added} articles, ${f.failed} feeds failing`);
-  const e = await embedPending();
-  const im = await probeImages();
+  const g = await dropGenericImages();
+  if (g) log(`stand-in photos dropped: ${g}`);
+  // Processing (CPU) and measuring photos (network) run side by side; after a long sleep the
+  // backlog is thousands, so keep measuring until it's cleared (newest first).
+  const photos = (async () => { let n = 0, k; do { k = await probeImages(); n += k; } while (k === 600 && n < 6000); return n; })();
+  const [e, im] = await Promise.all([embedPending(), photos]);
   if (im) log(`photos checked: ${im}`);
   await refreshPopularity();
   const p = await prune();
@@ -170,9 +185,12 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     await cycle();
     await pool.end();
   } else {
+    // Schedule on the wall clock, checked every 30 s: a timer alone doesn't count time the laptop
+    // was asleep, so after waking up the first fetch could be most of an interval away.
     for (;;) {
+      const started = Date.now();
       try { await cycle(); } catch (e) { log('cycle failed', e); }
-      await new Promise((r) => setTimeout(r, INTERVAL_MS));
+      while (Date.now() - started < INTERVAL_MS) await new Promise((r) => setTimeout(r, 30e3));
     }
   }
 }
