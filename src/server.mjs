@@ -301,4 +301,6 @@ app.get('/api/stats', async () => {
 });
 
 await app.listen({ port: PORT, host: '127.0.0.1' });
+// Load the language model now, not on the first search (that took a few seconds and showed nothing).
+setTimeout(() => queryVec('warm up').catch(() => {}), 1000);
 console.log(`newsdesk on http://127.0.0.1:${PORT}`);

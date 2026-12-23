@@ -16,7 +16,7 @@ const menuRoot = document.getElementById('menu-root');
 const readerRoot = document.getElementById('reader-root');
 const toastRoot = document.getElementById('toast-root');
 const bar = document.getElementById('bar');
-const refreshBtn = document.getElementById('refresh-btn');
+const homeBtn = document.getElementById('home');   // the logo: tap to refresh (there's no separate button)
 
 // ───────── tiny DOM helpers ─────────
 function h(tag, props = {}, ...kids) {
@@ -644,9 +644,8 @@ async function showFeed() {
 let refreshing = false;
 function setRefreshing(on) {
   refreshing = on;
-  refreshBtn.classList.toggle('spinning', on);
-  refreshBtn.disabled = on;
-  refreshBtn.setAttribute('aria-busy', String(on));
+  homeBtn.classList.toggle('refreshing', on);
+  homeBtn.setAttribute('aria-busy', String(on));
 }
 async function refreshFeed({ quiet = false } = {}) {
   if (refreshing) return;
@@ -875,66 +874,102 @@ function miniRow(it, { meta } = {}) {
     reading = { id: it.id, at: Date.now() };
   };
   return h('a', { class: 'mini-row', href: url, target: '_blank', rel: 'noopener noreferrer', onclick: open, onpointerdown: warmUp },
-    img ? h('img', { src: img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onerror: (e) => e.target.replaceWith(h('span', { class: 'thumb-blank' })) }) : h('span', { class: 'thumb-blank' }),
+    // No photo (or a broken one): no empty box — the headline takes the width.
+    img ? h('img', { src: img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onerror: (e) => e.target.remove() }) : null,
     h('span', { class: 'saved-text' },
       h('span', { class: 'saved-title', lang: it.lang, text: it.title }),
       h('span', { class: 'saved-meta', text: meta || `${it.publisher} · ${ago(it.publishedAt)}` })));
 }
 
 // ───────── search ─────────
-// Any language, last two weeks. A search can be followed: matching stories then rise in the feed.
-async function showSearch(initial = '') {
-  let saved = [];
-  const input = h('input', { type: 'search', class: 'search-input', placeholder: 'Search news — a name, place or subject', 'aria-label': 'Search news', value: initial, enterkeyhint: 'search', autocomplete: 'off' });
-  const results = h('div', { class: 'saved-list', 'aria-live': 'polite' });
-  const followBtn = h('button', { class: 'btn follow-search', hidden: true });
-  const chips = h('div', { class: 'chips search-chips' });
-  const drawChips = () => chips.replaceChildren(...saved.map((s) => h('button', { class: 'chip', onclick: () => { input.value = s.query; run(); } }, s.query)));
-  const setFollow = (isSaved, text) => {
-    followBtn.hidden = !text;
+// Inline: the header turns into the search box; results replace the feed below while you type,
+// and closing (× or Esc) brings the feed back exactly where it was. Any language, last two weeks.
+// A search can be followed: matching stories then rise in the feed.
+const searchInput = document.getElementById('search-input');
+const searchView = document.getElementById('search-view');
+let searchOpen = false, searchSeq = 0, searchTimer, savedSearchList = [], feedScroll = 0;
+function openSearch(initial = '') {
+  if (!userId) return;
+  if (!searchOpen) {
+    searchOpen = true;
+    if (location.hash) location.hash = '';               // search sits over the feed
+    feedScroll = scrollY;
+    bar.classList.add('searching');
+    document.getElementById('bar-search').hidden = false;
+    document.getElementById('search-close').hidden = false;
+    view.hidden = true; searchView.hidden = false;
+    scrollTo(0, 0);
+    api(`/api/users/${userId}`).then((u) => { savedSearchList = u.searches || []; if (!searchInput.value.trim()) drawSearch(); }).catch(() => {});
+  }
+  searchInput.value = initial;
+  searchInput.focus();
+  drawSearch();
+  if (initial) runSearch();
+}
+function closeSearch() {
+  if (!searchOpen) return;
+  searchOpen = false; searchSeq++;
+  clearTimeout(searchTimer);
+  bar.classList.remove('searching');
+  document.getElementById('bar-search').hidden = true;
+  document.getElementById('search-close').hidden = true;
+  searchInput.value = '';
+  searchView.hidden = true; searchView.replaceChildren();
+  view.hidden = false;
+  scrollTo(0, feedScroll);
+  if (feed && feed.loadedAt === 0) refreshFeed({ quiet: true });   // a search was followed: show its matches
+}
+// Empty box: the searches you follow (tap to run) and a hint.
+function drawSearch() {
+  if (searchInput.value.trim()) return;
+  searchView.replaceChildren(h('section', { class: 'panel search-panel' },
+    savedSearchList.length
+      ? h('div', {}, h('h2', { text: 'Searches you follow' }),
+          h('div', { class: 'chips' }, ...savedSearchList.map((s) => h('button', { class: 'chip', onclick: () => { searchInput.value = s.query; runSearch(); } }, s.query))))
+      : null,
+    h('p', { class: 'note', text: 'Search the last two weeks in any of your languages — a name, place or subject. Follow a search and matching stories rise in your feed.' })));
+}
+async function runSearch() {
+  const text = searchInput.value.trim();
+  if (text.length < 2) { searchSeq++; drawSearch(); return; }
+  const my = ++searchSeq;
+  searchView.querySelector('.saved-list')?.classList.add('loading');
+  let r;
+  try { r = await api(`/api/search?user=${encodeURIComponent(userId)}&q=${encodeURIComponent(text)}`); }
+  catch { if (my === searchSeq) searchView.replaceChildren(h('section', { class: 'panel search-panel' }, h('p', { class: 'note', text: "Couldn't search right now." }))); return; }
+  if (my !== searchSeq || !searchOpen) return;
+  const followBtn = h('button', { class: 'btn follow-search' });
+  const setFollow = (isSaved) => {
     followBtn.textContent = isSaved ? `Following “${text}”` : `Follow “${text}”`;
     followBtn.setAttribute('aria-pressed', String(isSaved));
     followBtn.onclick = async () => {
-      if (isSaved) {
-        const s = saved.find((x) => x.query.toLowerCase() === text.toLowerCase());
-        if (s) ({ searches: saved } = await api(`/api/users/${userId}/searches/${s.id}`, { method: 'DELETE' }));
-        toast(`Stopped following “${text}”`);
-      } else {
-        try { ({ searches: saved } = await api(`/api/users/${userId}/searches`, { method: 'POST', body: { query: text } })); }
-        catch { toast("Couldn't follow this search"); return; }
-        toast(`Stories about “${text}” will rise in your feed`);
-      }
-      drawChips(); setFollow(!isSaved, text);
+      try {
+        if (isSaved) {
+          const s = savedSearchList.find((x) => x.query.toLowerCase() === text.toLowerCase());
+          if (s) ({ searches: savedSearchList } = await api(`/api/users/${userId}/searches/${s.id}`, { method: 'DELETE' }));
+          toast(`Stopped following “${text}”`);
+        } else {
+          ({ searches: savedSearchList } = await api(`/api/users/${userId}/searches`, { method: 'POST', body: { query: text } }));
+          toast(`Stories about “${text}” will rise in your feed`);
+        }
+        if (feed) feed.loadedAt = 0;                 // the feed rebuilds with it when search closes
+        setFollow(!isSaved);
+      } catch { toast("Couldn't change this search"); }
     };
   };
-  let seq = 0, timer;
-  const run = async () => {
-    const text = input.value.trim();
-    history.replaceState(null, '', text ? `#search=${encodeURIComponent(text)}` : '#search');
-    if (text.length < 2) { results.replaceChildren(); setFollow(false, ''); return; }
-    const my = ++seq;
-    results.classList.add('loading');
-    try {
-      const r = await api(`/api/search?user=${encodeURIComponent(userId)}&q=${encodeURIComponent(text)}`);
-      if (my !== seq) return;
-      results.replaceChildren(...(r.items.length ? r.items.map((it) => miniRow(it))
-        : [h('p', { class: 'note', text: `Nothing about “${text}” in the last two weeks.` })]));
-      setFollow(r.saved, text);
-    } catch { if (my === seq) results.replaceChildren(h('p', { class: 'note', text: "Couldn't search right now." })); }
-    finally { if (my === seq) results.classList.remove('loading'); }
-  };
-  input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 350); });
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(timer); run(); } });
-  view.replaceChildren(h('section', { class: 'panel search-panel' },
-    h('div', { class: 'panel-head' },
-      h('button', { class: 'icon-btn', 'aria-label': 'Back to feed', title: 'Back to feed', onclick: () => { location.hash = ''; } }, svg(ICON.back, 22)),
-      input),
-    chips, followBtn, results));
+  setFollow(r.saved);
+  searchView.replaceChildren(h('section', { class: 'panel search-panel' },
+    r.items.length ? followBtn : null,
+    h('div', { class: 'saved-list' }, ...(r.items.length ? r.items.map((it) => miniRow(it))
+      : [h('p', { class: 'note', text: `Nothing about “${text}” in the last two weeks.` })]))));
   scrollTo(0, 0);
-  input.focus();
-  try { ({ searches: saved = [] } = await api(`/api/users/${userId}`)); drawChips(); } catch {}
-  if (initial) run();
 }
+searchInput.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 300); });
+searchInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { clearTimeout(searchTimer); runSearch(); }
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (searchInput.value) { searchInput.value = ''; drawSearch(); } else closeSearch(); }
+});
+document.getElementById('search-close').onclick = closeSearch;
 
 // ───────── interest discovery ─────────
 // At most once a week the server may suggest following a topic the user keeps reading.
@@ -1048,7 +1083,7 @@ async function showMe() {
         await api(`/api/users/${userId}/searches/${s.id}`, { method: 'DELETE' });
         toast(`Stopped following “${s.query}”`); showMe();
       } }, h('span', { text: s.query }), svg(ICON.close, 14))),
-      h('button', { class: 'chip add-chip', onclick: () => { location.hash = '#search'; } }, svg(ICON.search, 14), h('span', { text: 'Follow a search' }))),
+      h('button', { class: 'chip add-chip', onclick: () => { location.hash = ''; setTimeout(() => openSearch(), 50); } }, svg(ICON.search, 14), h('span', { text: 'Follow a search' }))),
 
     h('h2', { text: 'Notifications' }),
     h('p', { class: 'note', text: `Up to 4 a day (${me.notify.slots.join(', ')}), only for a fresh story we're confident you'll like. Ignored ones make us pickier.` }),
@@ -1142,19 +1177,28 @@ function confirmReset(opener) {
 // ───────── routing ─────────
 function route() {
   menuRoot.replaceChildren();
+  closeSearch();
   closeStory(false);
   document.body.classList.toggle('onboarding', !userId);
   if (!userId) return showOnboarding().catch(() => view.replaceChildren(stateView(ICON.alert, "Couldn't reach Newsdesk", 'Check that it is running, then try again.', [h('button', { class: 'btn', text: 'Try again', onclick: route })])));
-  if (location.hash === '#search' || location.hash.startsWith('#search=')) return showSearch(decodeURIComponent(location.hash.slice(8)));
+  if (location.hash.startsWith('#search')) {                     // old links: open the inline search
+    const initial = decodeURIComponent(location.hash.slice(8));
+    history.replaceState(null, '', location.pathname); showFeed(); return openSearch(initial);
+  }
   if (location.hash === '#saved') return showSaved().catch((e) => { if (e.status === 404) { forget(); route(); } else toast("Couldn't load saved stories"); });
   if (location.hash === '#me') return showMe().catch((e) => { if (e.status === 404) { forget(); route(); } else toast("Couldn't load your interests"); });
   showFeed();
 }
 addEventListener('hashchange', route);
 document.getElementById('me-btn').onclick = () => { location.hash = location.hash === '#me' ? '' : '#me'; };
-document.getElementById('search-btn').onclick = () => { location.hash = location.hash.startsWith('#search') ? '' : '#search'; };
-document.getElementById('home').onclick = () => { if (location.hash) location.hash = ''; else scrollTo({ top: 0, behavior: 'smooth' }); };
-refreshBtn.onclick = () => refreshFeed();
+document.getElementById('search-btn').onclick = () => { if (searchOpen) closeSearch(); else openSearch(); };
+// Logo: from search or another page, back to the feed; on the feed, back to the top and refresh.
+homeBtn.onclick = () => {
+  if (searchOpen) return closeSearch();
+  if (location.hash) { location.hash = ''; return; }
+  scrollTo({ top: 0, behavior: 'smooth' });
+  refreshFeed();
+};
 let scrollFade;
 addEventListener('scroll', () => {
   bar.classList.toggle('scrolled', scrollY > 4);

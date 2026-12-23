@@ -83,16 +83,17 @@ html.scrolling { scrollbar-color: color-mix(in srgb, var(--faint) 70%, transpare
 .icon-btn:hover { background: var(--surface-2); color: var(--text); }
 .icon-btn:disabled { opacity: .5; cursor: default; }
 .icon-btn.on { color: var(--accent); }
-#refresh-btn.spinning svg { animation: spin .8s linear infinite; }
+/* Refreshing (tap the logo): the logo breathes until the new list is in. */
+.brand.refreshing img { animation: breathe .9s ease-in-out infinite; }
+@keyframes breathe { 50% { transform: scale(.86); opacity: .65; } }
+@media (prefers-reduced-motion: reduce) { .brand.refreshing img { animation: none; opacity: .6; } }
 /* Desktop popup: drag the window by its header or reader bar; controls stay clickable. */
 .in-app .bar, .in-app .reader-bar { -webkit-app-region: drag; -webkit-user-select: none; user-select: none; }
 .in-app .bar button, .in-app .reader-bar button { -webkit-app-region: no-drag; }
 /* Grip: a visible "you can move this" handle, desktop popup only (part of the drag area). */
-.grip { display: none; }
-.in-app .grip { display: grid; place-items: center; width: 32px; height: 44px; color: var(--faint); opacity: .8; }
-.in-app .grip:hover { color: var(--muted); opacity: 1; }
+
 /* Welcome screen: no feed and no account yet, so no refresh / profile buttons. */
-.onboarding #refresh-btn, .onboarding #me-btn, .onboarding #search-btn { display: none; }
+.onboarding #me-btn, .onboarding #search-btn { display: none; }
 
 main { max-width: 640px; margin: 0 auto; padding: 0 12px calc(env(safe-area-inset-bottom, 0px) + 32px); }
 
@@ -377,13 +378,17 @@ main { max-width: 640px; margin: 0 auto; padding: 0 12px calc(env(safe-area-inse
 .more-langs { display: block; margin: 10px 2px 0; font-size: 14px; }
 .lang[hidden] { display: none; }
 
-/* Search page: the input sits in the panel head next to Back. */
-.search-panel .panel-head { gap: 6px; }
-.search-input { flex: 1; min-width: 0; height: 42px; padding: 0 14px; border-radius: 12px; border: 1.5px solid var(--line); background: var(--surface-2); color: var(--text); font: inherit; font-size: 15px; }
-.search-input:focus { outline: none; border-color: var(--accent); background: var(--surface); }
-.search-chips:empty { display: none; }
-.search-chips { margin: 4px 0 8px; }
-.follow-search { margin: 2px 0 8px; }
+/* Inline search: the header becomes the search box (logo stays; the title makes way). */
+.bar-search { flex: 1; min-width: 0; margin: 0 4px 0 8px; }
+.bar-search input { width: 100%; height: 40px; padding: 0 14px; border-radius: 12px; border: 1.5px solid var(--line); background: var(--surface-2); color: var(--text); font: inherit; font-size: 15px; }
+.bar-search input:focus { outline: none; border-color: var(--accent); background: var(--surface); }
+.bar.searching .brand span, .bar.searching #search-btn { display: none; }
+.bar-search input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }   /* our × closes; Esc clears */
+.bar.searching .brand { flex: none; }
+.in-app .bar-search, .in-app .bar-search input { -webkit-app-region: no-drag; }
+.search-panel { padding-top: 12px; }
+.search-panel h2 { margin-top: 4px; }
+.follow-search { margin: 0 0 8px; }
 .follow-search[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
 .saved-list.loading { opacity: .55; transition: opacity .15s; }
 .add-chip { color: var(--accent); }
