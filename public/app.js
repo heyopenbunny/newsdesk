@@ -960,7 +960,7 @@ async function updateSuggestions() {
   let r;
   try { r = await api(`/api/suggest?user=${encodeURIComponent(userId)}&q=${encodeURIComponent(text)}`); } catch { return; }
   if (my !== suggestSeq || !searchOpen || document.activeElement !== searchInput || searchInput.value !== text) return;
-  suggestItems = [...r.followed.map((t) => ({ t, followed: true })), ...r.words.map((t) => ({ t }))];
+  suggestItems = [...r.followed.map((t) => ({ t, followed: true })), ...(r.topics || []).map((x) => ({ t: x.label, topic: x })), ...r.words.map((t) => ({ t }))];
   if (!suggestItems.length) return hideSuggestions();
   const typed = text.trim().toLowerCase();
   const label = (t) => {         // the part already typed stays plain; the completion is bold
@@ -974,7 +974,9 @@ async function updateSuggestions() {
     h('div', {
       class: `suggest-item${s.followed ? ' followed' : ''}`, role: 'option', id: `sg-${i}`, 'aria-selected': 'false',
       onpointerdown: (e) => { e.preventDefault(); pickSuggestion(s.t); },   // before the input loses focus
-    }, svg(s.followed ? CHECK : ICON.search, 16), h('span', { class: 'suggest-text' }, ...label(s.t))),
+    }, s.topic ? h('span', { class: 'suggest-emoji', 'aria-hidden': 'true', text: TOPIC_ICON[s.topic.id] || '📰' }) : svg(s.followed ? CHECK : ICON.search, 16),
+      h('span', { class: 'suggest-text' }, ...label(s.t)),
+      s.topic ? h('span', { class: 'suggest-tag', text: s.topic.followed ? 'Topic · following' : 'Topic' }) : null),
   ]));
   suggestActive = -1;
   suggestBox.hidden = false;

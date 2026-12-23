@@ -88,8 +88,13 @@ app.get('/api/suggest', async (req, reply) => {
   const mine = (await savedSearches(u.id)).map((x) => x.query)
     .filter((x) => !text.trim() || x.toLowerCase().startsWith(text.trim().toLowerCase()));
   const found = [...text.trim()].length >= 2 ? await suggest(text, 8, u.langs) : [];
-  const seen = new Set(mine.map((x) => x.toLowerCase()));
-  return { followed: mine.slice(0, 5), words: found.filter((w) => !seen.has(w.toLowerCase())).slice(0, 6 - Math.min(mine.length, 3)) };
+  // Topics whose name starts with what's typed ("ai" → AI, "cri" → Cricket), shown as topics.
+  const k = text.trim().toLowerCase();
+  const topics = k.length >= 2 ? TOPICS.filter((t) => t.label.toLowerCase().startsWith(k) || t.hi.startsWith(text.trim()))
+    .slice(0, 2).map((t) => ({ id: t.id, label: t.label, followed: u.followed.includes(t.id) })) : [];
+  const seen = new Set([...mine, ...topics.map((t) => t.label)].map((x) => x.toLowerCase()));
+  return { followed: mine.slice(0, 5), topics,
+    words: found.filter((w) => !seen.has(w.toLowerCase())).slice(0, 6 - Math.min(mine.length, 3) - topics.length) };
 });
 
 const MAX_SAVED_SEARCHES = 20;

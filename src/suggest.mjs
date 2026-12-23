@@ -16,7 +16,9 @@ function tokens(title) {
 }
 const isLatin = (w) => /^[\p{Script=Latin}\d'’.-]+$/u.test(w);
 const isName = (w) => /^\p{Lu}/u.test(w);
-const isWordy = (w) => [...w].length >= 3 && !STOP.has(w.toLowerCase()) && !/^\d+$/.test(w);
+// 3+ letters, or a 2-letter acronym written in capitals ("AI", "UK", "EU", "F1").
+const isAcronym = (w) => /^(?:\p{Lu}{2}|\p{Lu}\d)$/u.test(w);
+const isWordy = (w) => ([...w].length >= 3 || isAcronym(w)) && !STOP.has(w.toLowerCase()) && !/^\d+$/.test(w);
 
 async function build() {
   const { rows } = await q(`SELECT title, lang FROM articles WHERE published_at > now() - interval '7 days'`);
@@ -69,14 +71,21 @@ async function ready() {
 }
 const inLangs = (p, langs) => !langs || [...p.langs].some((l) => langs.includes(l));
 
-// Up to `limit` completions: phrases starting with what's typed first, then phrases with a word
-// starting with it (so "soor" also offers "Vaibhav Sooryavanshi").
+// Up to `limit` completions, in this order:
+//   1. the typed word itself, when it's a known word ("ai" → "AI"; casing from the headlines)
+//   2. phrases that continue it ("AI agents", "AI chips")
+//   3. other phrases starting with it ("Air", "Airport")
+//   4. phrases with a word starting with it ("soor" → "Vaibhav Sooryavanshi")
 export async function suggest(prefix, limit = 6, langs = null) {
   await ready();
   const p = prefix.toLowerCase().replace(/\s+/g, ' ').trimStart();
   if (p.trim().length < 2) return [];
   const out = [], seen = new Set();
-  const push = (x) => { if (!seen.has(x.key) && x.key !== p.trim() && inLangs(x, langs)) { seen.add(x.key); out.push(x.text); } };
+  const push = (x) => { if (!seen.has(x.key) && inLangs(x, langs)) { seen.add(x.key); out.push(x.text); } };
+  const exact = phrases.find((x) => x.key === p.trim());
+  if (exact && exact.text !== prefix.trim()) push(exact);     // only if it adds something (casing)
+  else if (exact) seen.add(exact.key);
+  for (const x of phrases) { if (out.length >= limit) break; if (x.key.startsWith(`${p.trim()} `)) push(x); }
   for (const x of phrases) { if (out.length >= limit) break; if (x.key.startsWith(p)) push(x); }
   if (out.length < limit && !p.includes(' ')) {
     for (const x of phrases) { if (out.length >= limit) break; if (x.key.includes(' ') && x.key.split(' ').some((w) => w.startsWith(p))) push(x); }
