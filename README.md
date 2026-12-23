@@ -68,6 +68,16 @@ doesn't repeat itself across languages.
 - **Every card says why** — "Because you read about Cricket", "You often read The Hindu",
   "Top story · 9 sources", "Something new for you".
 - **Quick feedback** — like, save, share, *not interested*, hide a topic, hide a publisher.
+- **Search** any language, the last two weeks — and **follow a search** ("Sooryavanshi",
+  "Delhi air") so matching stories rise in your feed.
+- **More like this** — after you read a story, up to three related ones (not the same story
+  reworded) appear under it; also in the card's ⋯ menu.
+- **Calm mode** — leaves out violent crime, deadly accidents, disasters and war casualties; court
+  and policy news stays.
+- **Clickbait sinks** — popularity counts reading, not clicking: stories people abandon in seconds
+  drop for everyone.
+- **Interest suggestions** — at most once a week: "You've read 6 Cricket stories this week. Follow
+  Cricket?"
 
 **Learning**
 - **Reading time, not clicks** — the strongest signal is how long you actually read.

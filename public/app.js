@@ -51,6 +51,8 @@ const ICON = {
   back: `<path ${STROKE} d="M15 18l-6-6 6-6"/>`,
   external: `<path ${STROKE} d="M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/>`,
   close: `<path ${STROKE} d="M6 6l12 12M18 6L6 18"/>`,
+  search: `<circle ${STROKE} cx="11" cy="11" r="6.5"/><path ${STROKE} d="M20 20l-4.2-4.2"/>`,
+  related: `<path ${STROKE} d="M4 6h10M4 12h16M4 18h12"/>`,
   chevron: `<path ${STROKE} d="M9 6l6 6-6 6"/>`,
   alert: `<circle ${STROKE} cx="12" cy="12" r="9"/><path ${STROKE} d="M12 8v5M12 16.5v.01"/>`,
   inbox: `<path ${STROKE} d="M4 13l2.5-7h11L20 13v6H4zM4 13h5l1 2h4l1-2h5"/>`,
@@ -162,6 +164,7 @@ let reading = null;
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && reading && !IN_APP) {
     track('dwell', reading.id, (Date.now() - reading.at) / 1000);
+    if (Date.now() - reading.at >= RELATED_AFTER_MS) showRelated(reading.id);
     reading = null;
     flush();
   }
@@ -240,6 +243,7 @@ function closeStory(animate = true) {
   document.title = 'Newsdesk';     // tells the desktop app to remove a top-level story view
   track('dwell', r.id, Math.min(600, r.ms / 1000));
   flush();
+  if (r.ms >= RELATED_AFTER_MS) showRelated(r.id);
   covered = false;
   resumeVisibleCards();
   if (animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -385,6 +389,7 @@ function openMenu(item, cardEl, opener) {
     h('div', { class: 'why' }, h('div', { class: 'sheet-title', lang: item.lang, text: item.title }), item.reason ? `Why you're seeing this: ${item.reason}` : item.publisher),
     mi(ICON.bookmark, 'Save', () => { track('save', item.id); toast('Saved', { label: 'View', run: () => { location.hash = '#saved'; } }, 3500); }),
     mi(ICON.share, 'Share', () => shareStory(item, opener)),
+    mi(ICON.related, 'More like this', () => showRelated(item.id, { scroll: true, fromMenu: true })),
     h('hr'),
     mi(ICON.thumbDown, 'Not interested in this story', () => hideCard(cardEl, 'Fewer stories like this', () => track('dislike', item.id))),
     mi(ICON.tagOff, `Don't show ${item.topicLabel}`, () => hideCard(cardEl, `${item.topicLabel} hidden`, () => track('hide_topic', item.id, null, { topic: item.topics[0] }))),
@@ -632,6 +637,7 @@ async function showFeed() {
     setRefreshing(false);
   }
   if (feed === f) waitForFresh();      // just booted / woke up: fresh news is on its way
+  if (feed === f && f.count) offerSuggestion(f);
 }
 
 // Refresh: keep the current cards until the new list arrives, then swap and report what changed.
@@ -840,6 +846,117 @@ async function showOnboarding() {
 }
 
 // ───────── "your interests" page ─────────
+// ───────── more like this ─────────
+// After a story has really been read (8 s+), up to 3 related ones appear right under its card —
+// related, not the same story reworded. Also from the card's ⋯ menu.
+const RELATED_AFTER_MS = 8000;
+async function showRelated(id, { scroll = false, fromMenu = false } = {}) {
+  const cardEl = feed?.list.querySelector(`.card[data-id="${CSS.escape(String(id))}"]`);
+  if (!cardEl || cardEl.nextElementSibling?.classList.contains('related')) return;
+  let items;
+  try { ({ items } = await api(`/api/related?user=${encodeURIComponent(userId)}&id=${encodeURIComponent(id)}`)); } catch { return; }
+  if (!items.length) { if (fromMenu) toast('Nothing closely related right now'); return; }
+  if (!cardEl.isConnected || cardEl.nextElementSibling?.classList.contains('related')) return;
+  const box = h('section', { class: 'related', 'aria-label': 'More like this' },
+    h('div', { class: 'related-head' }, h('span', { text: 'More like this' }),
+      h('button', { class: 'icon-btn', 'aria-label': 'Close', title: 'Close', onclick: () => box.remove() }, svg(ICON.close, 16))),
+    ...items.map((it) => miniRow(it)));
+  cardEl.after(box);
+  if (scroll) box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
+// A compact story row (thumbnail, headline, source · time): related stories, search results.
+function miniRow(it, { meta } = {}) {
+  const url = safeUrl(it.url), img = safeUrl(it.image);
+  const open = (e) => {
+    markSeen(it.id);
+    if (IN_APP) { e.preventDefault(); openStory({ ...it, outlets: 1 }); return; }
+    track('click', it.id); flush();
+    reading = { id: it.id, at: Date.now() };
+  };
+  return h('a', { class: 'mini-row', href: url, target: '_blank', rel: 'noopener noreferrer', onclick: open, onpointerdown: warmUp },
+    img ? h('img', { src: img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onerror: (e) => e.target.replaceWith(h('span', { class: 'thumb-blank' })) }) : h('span', { class: 'thumb-blank' }),
+    h('span', { class: 'saved-text' },
+      h('span', { class: 'saved-title', lang: it.lang, text: it.title }),
+      h('span', { class: 'saved-meta', text: meta || `${it.publisher} · ${ago(it.publishedAt)}` })));
+}
+
+// ───────── search ─────────
+// Any language, last two weeks. A search can be followed: matching stories then rise in the feed.
+async function showSearch(initial = '') {
+  let saved = [];
+  const input = h('input', { type: 'search', class: 'search-input', placeholder: 'Search news — a name, place or subject', 'aria-label': 'Search news', value: initial, enterkeyhint: 'search', autocomplete: 'off' });
+  const results = h('div', { class: 'saved-list', 'aria-live': 'polite' });
+  const followBtn = h('button', { class: 'btn follow-search', hidden: true });
+  const chips = h('div', { class: 'chips search-chips' });
+  const drawChips = () => chips.replaceChildren(...saved.map((s) => h('button', { class: 'chip', onclick: () => { input.value = s.query; run(); } }, s.query)));
+  const setFollow = (isSaved, text) => {
+    followBtn.hidden = !text;
+    followBtn.textContent = isSaved ? `Following “${text}”` : `Follow “${text}”`;
+    followBtn.setAttribute('aria-pressed', String(isSaved));
+    followBtn.onclick = async () => {
+      if (isSaved) {
+        const s = saved.find((x) => x.query.toLowerCase() === text.toLowerCase());
+        if (s) ({ searches: saved } = await api(`/api/users/${userId}/searches/${s.id}`, { method: 'DELETE' }));
+        toast(`Stopped following “${text}”`);
+      } else {
+        try { ({ searches: saved } = await api(`/api/users/${userId}/searches`, { method: 'POST', body: { query: text } })); }
+        catch { toast("Couldn't follow this search"); return; }
+        toast(`Stories about “${text}” will rise in your feed`);
+      }
+      drawChips(); setFollow(!isSaved, text);
+    };
+  };
+  let seq = 0, timer;
+  const run = async () => {
+    const text = input.value.trim();
+    history.replaceState(null, '', text ? `#search=${encodeURIComponent(text)}` : '#search');
+    if (text.length < 2) { results.replaceChildren(); setFollow(false, ''); return; }
+    const my = ++seq;
+    results.classList.add('loading');
+    try {
+      const r = await api(`/api/search?user=${encodeURIComponent(userId)}&q=${encodeURIComponent(text)}`);
+      if (my !== seq) return;
+      results.replaceChildren(...(r.items.length ? r.items.map((it) => miniRow(it))
+        : [h('p', { class: 'note', text: `Nothing about “${text}” in the last two weeks.` })]));
+      setFollow(r.saved, text);
+    } catch { if (my === seq) results.replaceChildren(h('p', { class: 'note', text: "Couldn't search right now." })); }
+    finally { if (my === seq) results.classList.remove('loading'); }
+  };
+  input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 350); });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(timer); run(); } });
+  view.replaceChildren(h('section', { class: 'panel search-panel' },
+    h('div', { class: 'panel-head' },
+      h('button', { class: 'icon-btn', 'aria-label': 'Back to feed', title: 'Back to feed', onclick: () => { location.hash = ''; } }, svg(ICON.back, 22)),
+      input),
+    chips, followBtn, results));
+  scrollTo(0, 0);
+  input.focus();
+  try { ({ searches: saved = [] } = await api(`/api/users/${userId}`)); drawChips(); } catch {}
+  if (initial) run();
+}
+
+// ───────── interest discovery ─────────
+// At most once a week the server may suggest following a topic the user keeps reading.
+async function offerSuggestion(f) {
+  let s;
+  try { ({ suggestion: s } = await api(`/api/users/${userId}/suggestion`)); } catch { return; }
+  if (!s || feed !== f || f.list.querySelector('.suggest')) return;
+  const answer = async (follow) => {
+    card.remove();
+    try { await api(`/api/users/${userId}/suggestion`, { method: 'POST', body: { topic: s.topic, follow } }); } catch {}
+    if (follow) toast(`Following ${s.label}`);
+  };
+  const card = h('section', { class: 'suggest', role: 'region', 'aria-label': 'Suggestion' },
+    h('span', { class: 'emoji', 'aria-hidden': 'true', text: TOPIC_ICON[s.topic] || '📰' }),
+    h('p', {}, `You've read ${s.reads} ${s.label} stories this week. Follow ${s.label}?`),
+    h('div', { class: 'suggest-actions' },
+      h('button', { class: 'btn', text: 'Not now', onclick: () => answer(false) }),
+      h('button', { class: 'btn primary', text: 'Follow', onclick: () => answer(true) })));
+  const firstDay = f.list.querySelector('.day');
+  if (firstDay) firstDay.after(card); else f.list.prepend(card);
+}
+
 // ───────── saved stories ─────────
 async function showSaved() {
   const { items } = await api(`/api/users/${userId}/saved`);
@@ -924,6 +1041,15 @@ async function showMe() {
     h('div', { class: 'list-key', 'aria-hidden': 'true' }, h('span', { text: 'Bar = how much you read it lately' }), h('span', { text: 'Follow' })),
     topicList(topics, me.profile.topTopics, myTopics, saveTopics),
 
+    h('h2', { text: 'Searches you follow' }),
+    h('p', { class: 'note', text: me.searches.length ? 'Stories matching these rise in your feed. Tap × to stop.' : 'Follow a person, place or subject: search for it, then tap Follow.' }),
+    h('div', { class: 'chips' },
+      ...me.searches.map((s) => h('button', { class: 'chip', 'aria-label': `Stop following ${s.query}`, onclick: async () => {
+        await api(`/api/users/${userId}/searches/${s.id}`, { method: 'DELETE' });
+        toast(`Stopped following “${s.query}”`); showMe();
+      } }, h('span', { text: s.query }), svg(ICON.close, 14))),
+      h('button', { class: 'chip add-chip', onclick: () => { location.hash = '#search'; } }, svg(ICON.search, 14), h('span', { text: 'Follow a search' }))),
+
     h('h2', { text: 'Notifications' }),
     h('p', { class: 'note', text: `Up to 4 a day (${me.notify.slots.join(', ')}), only for a fresh story we're confident you'll like. Ignored ones make us pickier.` }),
     me.notify.enabled ? h('p', { class: `note notify-status ${me.notify.reads >= me.notify.needed ? 'on' : 'waiting'}` }, me.notify.reads >= me.notify.needed
@@ -934,6 +1060,10 @@ async function showMe() {
       me.notify.enabled && pushSupported() && Notification.permission !== 'granted' && !IN_APP
         ? h('button', { class: 'btn', text: 'Also notify me in this browser', onclick: async () => { if (await enablePush()) { toast('Browser notifications on'); showMe(); } } })
         : null),
+
+    h('h2', { text: 'Calm mode' }),
+    h('p', { class: 'note', text: 'Leaves out violent crime, deadly accidents, disasters and war casualties. Court and policy news stays.' }),
+    seg(me.calm ? 'on' : 'off', [['off', 'Off'], ['on', 'On']], async (v) => { await api(`/api/users/${userId}`, { method: 'PATCH', body: { calm: v === 'on' } }); toast(v === 'on' ? 'Calm mode on' : 'Calm mode off'); showMe(); }, 'Calm mode'),
 
     h('h2', { text: 'Appearance' }),
     seg(theme(), [['system', 'Auto'], ['light', 'Light'], ['dark', 'Dark']], (v) => { localStorage.setItem('nd.theme', v); applyTheme(v); showMe(); }, 'Theme'),
@@ -1015,12 +1145,14 @@ function route() {
   closeStory(false);
   document.body.classList.toggle('onboarding', !userId);
   if (!userId) return showOnboarding().catch(() => view.replaceChildren(stateView(ICON.alert, "Couldn't reach Newsdesk", 'Check that it is running, then try again.', [h('button', { class: 'btn', text: 'Try again', onclick: route })])));
+  if (location.hash === '#search' || location.hash.startsWith('#search=')) return showSearch(decodeURIComponent(location.hash.slice(8)));
   if (location.hash === '#saved') return showSaved().catch((e) => { if (e.status === 404) { forget(); route(); } else toast("Couldn't load saved stories"); });
   if (location.hash === '#me') return showMe().catch((e) => { if (e.status === 404) { forget(); route(); } else toast("Couldn't load your interests"); });
   showFeed();
 }
 addEventListener('hashchange', route);
 document.getElementById('me-btn').onclick = () => { location.hash = location.hash === '#me' ? '' : '#me'; };
+document.getElementById('search-btn').onclick = () => { location.hash = location.hash.startsWith('#search') ? '' : '#search'; };
 document.getElementById('home').onclick = () => { if (location.hash) location.hash = ''; else scrollTo({ top: 0, behavior: 'smooth' }); };
 refreshBtn.onclick = () => refreshFeed();
 let scrollFade;
