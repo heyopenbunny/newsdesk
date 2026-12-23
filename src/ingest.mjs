@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import pLimit from 'p-limit';
 import { q, migrate, toSql, pool } from './db.mjs';
-import { fetchText, parseFeed } from './feed-parse.mjs';
+import { fetchText, parseFeed, pagePhoto } from './feed-parse.mjs';
 import { embed } from './embed.mjs';
 import { topicsFor } from './topics.mjs';
 import { articleLang } from './languages.mjs';
@@ -41,7 +41,7 @@ export async function syncFeeds() {
   return feeds.length;
 }
 
-async function fetchFeed(feed) {
+export async function fetchFeed(feed) {
   try {
     const res = await fetchText(feed.url, { etag: feed.etag, lastModified: feed.last_modified });
     if (res.status === 304) {
@@ -75,8 +75,20 @@ async function fetchFeed(feed) {
 
 export async function fetchAll() {
   const { rows: feeds } = await q(`SELECT * FROM feeds WHERE active ORDER BY last_fetched_at NULLS FIRST`);
+  // Politeness: one request at a time per site, 2 s apart (a burst of a site's feeds from one
+  // machine trips bot checks, e.g. The Guardian's); up to 12 sites in parallel.
+  const bySite = new Map();
+  for (const f of feeds) { const h = new URL(f.url).host; if (!bySite.has(h)) bySite.set(h, []); bySite.get(h).push(f); }
   const limit = pLimit(12);
-  const counts = await Promise.all(feeds.map((f) => limit(() => fetchFeed(f))));
+  const perSite = await Promise.all([...bySite.values()].map((list) => limit(async () => {
+    let n = 0;
+    for (let i = 0; i < list.length; i++) {
+      if (i) await new Promise((r) => setTimeout(r, 2000));
+      n += await fetchFeed(list[i]);
+    }
+    return n;
+  })));
+  const counts = perSite;
   return { feeds: feeds.length, added: counts.reduce((a, b) => a + b, 0), failed: (await q(`SELECT count(*)::int n FROM feeds WHERE active AND error_count>0`)).rows[0].n };
 }
 
@@ -85,12 +97,12 @@ export async function fetchAll() {
 export async function embedPending(batch = 32) {
   let total = 0;
   for (;;) {
-    const { rows } = await q(`SELECT id, title, summary, lang FROM articles WHERE embedding IS NULL ORDER BY published_at DESC LIMIT $1`, [batch]);
+    const { rows } = await q(`SELECT id, title, summary, lang, url, tags FROM articles WHERE embedding IS NULL ORDER BY published_at DESC LIMIT $1`, [batch]);
     if (!rows.length) break;
     const vecs = await embed(rows.map((r) => `${r.title}. ${(r.summary || '').slice(0, 300)}`));
     for (let i = 0; i < rows.length; i++) {
       const v = vecs[i];
-      const topics = await topicsFor(v, rows[i].lang);
+      const topics = await topicsFor(v, rows[i].lang, `${rows[i].title} ${rows[i].summary || ''}`, { url: rows[i].url, tags: rows[i].tags });
       const near = await q(
         `SELECT id, cluster_id, 1 - (embedding <=> $1) AS sim FROM articles
          WHERE embedding IS NOT NULL AND published_at > now() - interval '3 days' AND id <> $2
@@ -157,6 +169,34 @@ export async function dropGenericImages() {
   return r.rowCount;
 }
 
+// Many feeds (Aaj Tak, Amar Ujala, Economic Times, Al Jazeera, DW, …) carry no photos, and
+// stories without one aren't shown. Their article pages declare a share picture: fetch it,
+// newest first, one request per site at a time (1 s apart), at most 40 pages per site per cycle.
+export async function fillPagePhotos({ perSite = 40 } = {}) {
+  // Also stories whose feed photo is too small to show (CBS sends 60×60 thumbnails).
+  const { rows } = await q(`SELECT id, url FROM articles WHERE (image IS NULL OR (image_checked AND image_w < 300)) AND NOT page_checked
+                            AND published_at > now() - interval '2 days' ORDER BY published_at DESC LIMIT 3000`);
+  const bySite = new Map();
+  for (const r of rows) {
+    let h; try { h = new URL(r.url).host; } catch { continue; }
+    if (!bySite.has(h)) bySite.set(h, []);
+    if (bySite.get(h).length < perSite) bySite.get(h).push(r);
+  }
+  let found = 0;
+  const limit = pLimit(10);
+  await Promise.all([...bySite.values()].map((list) => limit(async () => {
+    for (let i = 0; i < list.length; i++) {
+      if (i) await new Promise((r) => setTimeout(r, 1000));
+      const r = list[i];
+      let img = null;
+      try { const res = await fetchText(r.url, { timeoutMs: 8000 }); img = pagePhoto(res.text || '', res.url || r.url); } catch {}
+      if (img) found++;
+      await q(`UPDATE articles SET page_checked = true, image = coalesce($2, image), image_checked = CASE WHEN $2::text IS NULL THEN image_checked ELSE false END WHERE id = $1`, [r.id, img]);
+    }
+  })));
+  return { checked: [...bySite.values()].reduce((n, l) => n + l.length, 0), found };
+}
+
 export async function cycle() {
   const t = Date.now();
   const f = await fetchAll();
@@ -165,7 +205,10 @@ export async function cycle() {
   if (g) log(`stand-in photos dropped: ${g}`);
   // Processing (CPU) and measuring photos (network) run side by side; after a long sleep the
   // backlog is thousands, so keep measuring until it's cleared (newest first).
-  const photos = (async () => { let n = 0, k; do { k = await probeImages(); n += k; } while (k === 600 && n < 6000); return n; })();
+  const photos = (async () => {
+    try { const pp = await fillPagePhotos(); if (pp.checked) log(`page photos: ${pp.found} found on ${pp.checked} pages`); } catch (err) { log('page photos failed', err.message); }
+    let n = 0, k; do { k = await probeImages(); n += k; } while (k === 600 && n < 6000); return n;
+  })();
   const [e, im] = await Promise.all([embedPending(), photos]);
   if (im) log(`photos checked: ${im}`);
   await refreshPopularity();

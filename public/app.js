@@ -747,7 +747,7 @@ async function refreshPush() {
 const TOPIC_ICON = {
   'india-politics': '🏛️', world: '🌍', 'us-politics': '🇺🇸', business: '💼', markets: '📈', tech: '💻', ai: '🤖',
   science: '🔭', health: '🩺', environment: '🌱', cricket: '🏏', football: '⚽', sports: '🏅', bollywood: '🎬',
-  entertainment: '📺', gaming: '🎮', auto: '🚗', crime: '⚖️', states: '🏙️', education: '🎓', religion: '🛕', lifestyle: '🍽️',
+  'us-sports': '🏈', motorsport: '🏎️', entertainment: '📺', gaming: '🎮', auto: '🚗', crime: '⚖️', states: '🏙️', education: '🎓', religion: '🛕', lifestyle: '🍽️',
 };
 const CHECK = `<path ${STROKE} d="M5 12.5l4.5 4.5L19 7.5"/>`;
 // Language grid: native name, English name underneath. Used by onboarding and the interests page.

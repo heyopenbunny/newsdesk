@@ -78,5 +78,7 @@ export async function probeImageSize(url, { timeoutMs = 6000 } = {}) {
 export function upgradeImageUrl(url) {
   if (!url) return url;
   return url
-    .replace(/(ichef\.bbci\.co\.uk\/(?:ace\/ws|ace\/standard|news))\/\d{2,3}\//, '$1/800/');
+    .replace(/(ichef\.bbci\.co\.uk\/(?:ace\/ws|ace\/standard|news))\/\d{2,3}\//, '$1/800/')
+    // CBS: the feed gives a 60x60 thumbnail; the same address serves any size.
+    .replace(/(cbsnewsstatic\.com\/hub\/i\/r\/.*?\/thumbnail\/)\d{2,4}x\d{2,4}\//, '$11280x720/');
 }

@@ -149,3 +149,6 @@ ALTER TABLE articles ADD COLUMN IF NOT EXISTS image_w int;
 ALTER TABLE articles ADD COLUMN IF NOT EXISTS image_h int;
 ALTER TABLE articles ADD COLUMN IF NOT EXISTS image_checked boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS articles_image_unchecked_idx ON articles (id) WHERE image IS NOT NULL AND NOT image_checked;
+
+-- Article pages checked for a share picture (feeds without photos).
+ALTER TABLE articles ADD COLUMN IF NOT EXISTS page_checked boolean NOT NULL DEFAULT false;
