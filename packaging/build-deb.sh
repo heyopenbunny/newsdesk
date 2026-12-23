@@ -21,13 +21,19 @@ mkdir -p "$OPT/app"
 git ls-files -z -- src public feeds scripts start.sh stop.sh package.json package-lock.json README.md LICENSE \
   | xargs -0 -I{} cp --parents {} "$OPT/app/"
 ( cd "$OPT/app" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund >/dev/null )
-# onnxruntime-node ships binaries for every OS/arch; keep linux/x64 (CPU) only.
-ORT="$OPT/app/node_modules/onnxruntime-node/bin/napi-v6"
-if [ -d "$ORT" ]; then
+# onnxruntime-node ships binaries for every OS/arch; keep linux/x64 (CPU) only. The folder is
+# napi-v3 or napi-v6 depending on the version, so match any (an exact name silently kept 170 MB).
+for ORT in "$OPT"/app/node_modules/onnxruntime-node/bin/napi-v*; do
+  [ -d "$ORT" ] || continue
   find "$ORT" -mindepth 1 -maxdepth 1 ! -name linux -exec rm -rf {} +
   find "$ORT/linux" -mindepth 1 -maxdepth 1 ! -name x64 -exec rm -rf {} +
   rm -f "$ORT"/linux/x64/libonnxruntime_providers_{cuda,tensorrt}*.so* 2>/dev/null || true
-fi
+  # The binding loads libonnxruntime.so.1 (its SONAME); the versioned copy next to it is unused.
+  rm -f "$ORT"/linux/x64/libonnxruntime.so.1.*
+done
+# The browser build of ONNX Runtime and transformers' browser bundles are never loaded by Node.
+rm -rf "$OPT/app/node_modules/onnxruntime-web"
+find "$OPT/app/node_modules/@huggingface/transformers/dist" -type f \( -name '*.map' -o -name 'ort-wasm*' -o -name 'transformers.js' -o -name 'transformers.min.js' \) -delete
 # sharp (image lib pulled in by transformers) only needs its linux-x64 build.
 find "$OPT/app/node_modules/@img" -mindepth 1 -maxdepth 1 ! -name '*linux-x64*' ! -name colour -exec rm -rf {} + 2>/dev/null || true
 
@@ -50,6 +56,8 @@ git ls-files -z -- desktop/discover-desk | xargs -0 -I{} cp {} "$OPT/desktop/app
 rm -f "$OPT/desktop/app/discover-desk"           # dev launcher; the package has its own
 ( cd "$OPT/desktop/app" && npm ci --ignore-scripts --no-audit --no-fund >/dev/null && node node_modules/electron/install.js )
 mv "$OPT/desktop/app/node_modules/electron/dist" "$OPT/desktop/electron"
+# Chromium's UI strings: the popup has its own UI; keep English and Hindi.
+find "$OPT/desktop/electron/locales" -name '*.pak' ! -name 'en-US.pak' ! -name 'hi.pak' -delete
 rm -rf "$OPT/desktop/app/node_modules" "$OPT/desktop/app/package-lock.json"
 chmod 4755 "$OPT/desktop/electron/chrome-sandbox"
 
@@ -133,7 +141,7 @@ Newsdesk installed.
   Newsdesk (app menu)       desktop popup
   GNOME panel icon          switched on automatically the first time you open Newsdesk;
                             log out and back in once to load it (left-click opens the feed)
-  Start at login, updates    on by default; new releases are offered from the panel menu
+  Start at login, updates   on by default; new releases are offered from the panel menu
 MSG
 EOF
 chmod 755 "$STAGE/DEBIAN/postinst"

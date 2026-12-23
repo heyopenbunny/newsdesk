@@ -5,6 +5,7 @@ import { q, pool } from '../src/db.mjs';
 import { considerUser, readiness, openSlot } from '../src/notify.mjs';
 
 const { rows: users } = await q(`SELECT id, tz, langs, notify_enabled FROM users ORDER BY created_at`);
+if (!users.length) console.log('No one has set up Newsdesk yet: open it, pick your languages, and read a few stories.');
 for (const u of users) {
   const ready = await readiness(u.id);
   const r = u.notify_enabled ? await considerUser(u, { force: true, dryRun: true }) : { skip: 'notifications turned off' };
