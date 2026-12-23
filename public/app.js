@@ -752,8 +752,14 @@ const TOPIC_ICON = {
 const CHECK = `<path ${STROKE} d="M5 12.5l4.5 4.5L19 7.5"/>`;
 // Language grid: native name, English name underneath. Used by onboarding and the interests page.
 // { show: n }: only the picked languages and the first n, plus a "More languages" button.
+// Up front on the welcome screen, in this order (the rest are under "More languages").
+const LANG_FIRST = ['en', 'hi', 'pa', 'bn', 'ta', 'te'];
 function languageGrid(languages, selected, onChange, { show } = {}) {
-  const first = show ? new Set([...new Set([...languages.filter((l) => selected.has(l.id)), ...languages])].slice(0, Math.max(show, selected.size)).map((l) => l.id)) : null;
+  if (show) {
+    const rank = (l) => (selected.has(l.id) ? -1 : 0) + (LANG_FIRST.includes(l.id) ? LANG_FIRST.indexOf(l.id) / 100 : 1);
+    languages = [...languages].sort((a, b) => rank(a) - rank(b));
+  }
+  const first = show ? new Set(languages.slice(0, Math.max(show, selected.size)).map((l) => l.id)) : null;
   const grid = h('div', { class: 'langs' }, languages.map((l) => {
     const b = h('button', { class: 'lang', 'aria-pressed': String(selected.has(l.id)), lang: l.id, title: `${l.name} · ${l.feeds} sources` },
       h('span', { class: 'tick' }, svg(CHECK, 14)),
