@@ -7,7 +7,7 @@ import fastifyStatic from '@fastify/static';
 import { q, migrate, toSql } from './db.mjs';
 import { applyEvents, loadProfile, resetProfile } from './profile.mjs';
 import { feedPage } from './rank.mjs';
-import { queryVec, terms, searchArticles } from './search.mjs';
+import { queryVec, terms, topicFor, searchArticles } from './search.mjs';
 import { suggest } from './suggest.mjs';
 import { probeImageSize, upgradeImageUrl } from './image-size.mjs';
 import { TOPICS, TOPIC_IDS } from './topics.mjs';
@@ -55,7 +55,7 @@ app.get('/api/search', async (req, reply) => {
   const text = cleanQuery(req.query.q);
   if (text.length < 2) return { items: [], saved: false };
   const p = await loadProfile(u.id);
-  const items = await searchArticles({ vec: await queryVec(text), words: terms(text), langs: u.langs,
+  const items = await searchArticles({ vec: await queryVec(text), words: terms(text), topic: topicFor(text, TOPICS), langs: u.langs,
     hiddenSources: p.hiddenSources, hiddenTopics: p.hiddenTopics, limit: Math.min(Number(req.query.limit) || 30, 60) });
   const saved = (await savedSearches(u.id)).some((s) => s.query.toLowerCase() === text.toLowerCase());
   return { items: items.map(({ cluster_id, sim, hits, ...it }) => it), saved };

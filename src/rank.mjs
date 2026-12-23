@@ -14,7 +14,7 @@ import { q, toSql } from './db.mjs';
 import { loadProfile, interestCentroids } from './profile.mjs';
 import { TOPICS } from './topics.mjs';
 import { learnedScore } from './ranker-model.mjs';
-import { terms } from './search.mjs';
+import { terms, wordPattern } from './search.mjs';
 import { CALM_THRESHOLD } from './calm.mjs';
 
 const WINDOW_DAYS = 7;
@@ -88,7 +88,7 @@ async function buildFeed(user, tzMin) {
   const cents = await interestCentroids(user.id);
   // Saved searches ("Sooryavanshi", "Delhi air"): stories that match get a boost and say why.
   const { rows: saved } = await q(`SELECT query, vec::text AS v FROM saved_searches WHERE user_id = $1 ORDER BY created_at`, [user.id]);
-  const savedWords = saved.map((x) => terms(x.query));
+  const savedWords = saved.map((x) => terms(x.query).map(wordPattern));
   // parts.saved in 0..1 (meaning closeness, or all of a search's words in the story → 1), and which
   // search matched, for the card's reason.
   const savedMatch = (r) => {
@@ -125,7 +125,7 @@ async function buildFeed(user, tzMin) {
            -- every word of a saved search in the title or summary (names e5 matches poorly)
            ARRAY(SELECT json_array_length(s.w) > 0 AND NOT EXISTS (
                    SELECT 1 FROM json_array_elements_text(s.w) AS t(word)
-                   WHERE NOT (a.title ILIKE '%' || t.word || '%' OR coalesce(a.summary, '') ILIKE '%' || t.word || '%'))
+                   WHERE NOT (a.title ~* t.word OR coalesce(a.summary, '') ~* t.word))
                  FROM sq s ORDER BY s.ord) AS words_saved
     FROM articles a
     LEFT JOIN (
