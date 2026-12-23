@@ -90,7 +90,8 @@ doesn't repeat itself across languages.
 - **Your interests page** — see what it learned, change languages, unhide things, or reset everything.
 
 **Notifications — only when it's sure**
-- At most **4 a day** (08:00, 12:30, 17:30, 20:30 your time), and only for a fresh story that
+- **Up to 5 a day** by default — choose 1–10 under *Your interests*; the times spread between 08:00
+  and 21:00 your time — and only for a fresh story that
   clears *your* personal bar. Quiet days stay quiet.
 - Ignored notifications make it pickier; five ignored in a row pause it for two days.
 - Delivered by the desktop app and by Web Push in the browser.
@@ -188,7 +189,7 @@ flowchart LR
     T --> R
     PR --> N[Notifier]
     DB --> N
-    N -->|≤ 4 a day| U
+    N -->|≤ 5 a day, your choice| U
 ```
 
 1. **Feeds.** `feeds/candidates.mjs` (English/Hindi), `feeds/candidates-intl.mjs` (BBC World Service,
