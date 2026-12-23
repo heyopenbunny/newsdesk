@@ -379,9 +379,16 @@ main { max-width: 640px; margin: 0 auto; padding: 0 12px calc(env(safe-area-inse
 .lang[hidden] { display: none; }
 
 /* Inline search: the header becomes the search box (logo stays; the title makes way). */
-.bar-search { flex: 1; min-width: 0; margin: 0 4px 0 8px; }
-.bar-search input { width: 100%; height: 40px; padding: 0 14px; border-radius: 12px; border: 1.5px solid var(--line); background: var(--surface-2); color: var(--text); font: inherit; font-size: 15px; }
-.bar-search input:focus { outline: none; border-color: var(--accent); background: var(--surface); }
+.bar-search { position: relative; flex: 1; min-width: 0; margin: 0 4px 0 8px; }
+/* A soft pill: grey fill, no outline, magnifier inside; a gentle ring when typing. */
+.bar-search input {
+  width: 100%; height: 40px; padding: 0 16px 0 40px; border: 0; border-radius: 999px;
+  background: var(--surface-2); color: var(--text); font: inherit; font-size: 15px;
+  transition: box-shadow .15s, background .15s;
+}
+.bar-search input::placeholder { color: var(--faint); }
+.bar-search input:focus { outline: none; box-shadow: 0 0 0 2px var(--accent-soft), inset 0 0 0 1px var(--line); }
+.bar-search .search-icon { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
 .bar.searching .brand span, .bar.searching #search-btn { display: none; }
 .bar-search input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }   /* our × closes; Esc clears */
 .bar.searching .brand { flex: none; }
