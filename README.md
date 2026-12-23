@@ -28,14 +28,19 @@
 
 <table>
   <tr>
-    <td align="center" width="33%"><img src="assets/screenshots/onboarding.png" alt="First run: languages and topics"><br><sub><b>First run</b> — 16 languages, topic tiles</sub></td>
-    <td align="center" width="33%"><img src="assets/screenshots/feed.png" alt="The Days feed"><br><sub><b>Your feed</b> — lead story, compact cards, why each is there</sub></td>
+    <td align="center" width="33%"><img src="assets/screenshots/onboarding.png" alt="First run: languages and topics"><br><sub><b>First run</b> — 16 languages, topics optional</sub></td>
+    <td align="center" width="33%"><img src="assets/screenshots/feed.png" alt="The Days feed"><br><sub><b>Your feed</b> — headline first, source · time · +N sources</sub></td>
     <td align="center" width="33%"><img src="assets/screenshots/feed-dark.png" alt="The feed in dark theme"><br><sub><b>Dark theme</b> — or match your system</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="assets/screenshots/search-suggest.png" alt="Search suggestions while typing"><br><sub><b>Search</b> — suggestions from today's headlines</sub></td>
+    <td align="center"><img src="assets/screenshots/search.png" alt="Search results for a followed search"><br><sub><b>Follow a search</b> — matches rise in your feed</sub></td>
+    <td align="center"><img src="assets/screenshots/related.png" alt="More like this under a story"><br><sub><b>More like this</b> — after you read a story</sub></td>
   </tr>
   <tr>
     <td align="center"><img src="assets/screenshots/reader.png" alt="Story reader with instant preview"><br><sub><b>Reader</b> — instant preview, then the full story</sub></td>
     <td align="center"><img src="assets/screenshots/share.png" alt="Share sheet"><br><sub><b>Share</b> — copy link, WhatsApp, Telegram, X, email</sub></td>
-    <td align="center"><img src="assets/screenshots/interests.png" alt="Languages, notifications and theme settings"><br><sub><b>Settings</b> — languages, notifications, theme</sub></td>
+    <td align="center"><img src="assets/screenshots/interests.png" alt="Followed searches, notifications per day, calm mode"><br><sub><b>Settings</b> — searches, notifications a day, calm mode</sub></td>
   </tr>
 </table>
 <p align="center"><sub>Publisher photos are replaced by colour blocks in these screenshots.</sub></p>
@@ -51,25 +56,27 @@ keeps your history in your own database, and explains every card it shows you.
 
 It was built for readers who follow news in **more than one language**: English, Hindi, Bengali, Tamil,
 Telugu, Marathi, Gujarati, Punjabi, Malayalam, Kannada, Urdu, Spanish, French, German, Portuguese
-and Arabic. Coverage of the same event in any of them is recognised as one story, so your feed
-doesn't repeat itself across languages.
+and Arabic. Search finds a name in any script (Sooryavanshi ↔ सूर्यवंशी), and the same story told
+by several outlets is one card.
 
 ## Features
 
 **Reading**
 - **Days layout** — Today, Yesterday, then dates, each day ranked for you. Pages of 50 load by
   themselves as you scroll; there is no "Load more" button.
-- **One card per story** — "+12 sources" instead of the same headline twelve times, across
-  outlets *and* languages.
+- **One card per story** — "+12 sources" instead of the same headline twelve times; the same
+  event told differently is kept apart in the feed, so it doesn't repeat itself.
+- **Breaking** — a story 7+ outlets publish within an hour gets a red BREAKING line for six hours.
 - **Only sharp photos** — stories without a photo, or with a blurry thumbnail, are left out; the big
   lead card only uses photos at least 640px wide.
 - **Fast, clean reading** in the desktop popup — stories open instantly with a preview, ads and
   trackers are blocked, and sites that refuse to be embedded open as a normal page.
-- **Every card says why** — "Because you read about Cricket", "You often read The Hindu",
-  "Top story · 9 sources", "Something new for you".
+- **Every card can say why** — its ⋯ menu starts with "Because you read about Cricket",
+  "You follow AI", "Matches your search “Delhi air”", "Top story · 9 sources"…
 - **Quick feedback** — like, save, share, *not interested*, hide a topic, hide a publisher.
-- **Search** any language, the last two weeks — and **follow a search** ("Sooryavanshi",
-  "Delhi air") so matching stories rise in your feed.
+- **Search** any language, the last two weeks: suggestions from the headlines as you type,
+  spelling fixes, names across scripts, topic names ("AI") — and **follow a search**
+  ("Sooryavanshi", "Delhi air") so matching stories rise in your feed.
 - **More like this** — after you read a story, up to three related ones (not the same story
   reworded) appear under it; also in the card's ⋯ menu.
 - **Calm mode** — leaves out violent crime, deadly accidents, disasters and war casualties; court
@@ -93,13 +100,16 @@ doesn't repeat itself across languages.
 - **Up to 5 a day** by default — choose 1–10 under *Your interests*; the times spread between 08:00
   and 21:00 your time — and only for a fresh story that
   clears *your* personal bar. Quiet days stay quiet.
-- Ignored notifications make it pickier; five ignored in a row pause it for two days.
+- **Breaking news alerts** — a story 10+ outlets publish within an hour may notify you between
+  the usual times (within your daily number, never 22:00–07:00); it has its own off switch.
+- Ignored notifications make it pickier; five ignored in a row pause it for two days. Calm mode
+  applies here too.
 - Delivered by the desktop app and by Web Push in the browser.
 
 **Everywhere you are**
 - **Web app** — phone-first, works on desktop; light, dark or system theme.
-- **Refresh** in the header keeps your place until the new stories are in, then tells you how many
-  are new.
+- **Tap the logo to refresh** — the feed keeps your place until the new stories are in, then says
+  how many are new. Drag the desktop popup by its header.
 - **Share** any story: copy link, WhatsApp, Telegram, X or email.
 - **Desktop popup** — a phone-sized window that opens above your panel, with stories in a
   built-in reader: instant preview, ads and trackers blocked (except on sites that wall off ad
@@ -201,8 +211,10 @@ flowchart LR
    stripped, language detected per article from its script.
 3. **Process.** Each article is embedded with
    [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) on the CPU.
-   Topics come from the nearest of 22 bilingual topic descriptions. Articles from the last three
-   days that are nearly identical (cosine ≥ 0.92) form one story, in any language.
+   Topics come from the nearest of 24 bilingual topic descriptions, with the publisher's own
+   section deciding sports (`/cricket/`, `/nfl/`, `/f1/`). Articles from the last three days that
+   are nearly identical (cosine ≥ 0.92) form one story. Feeds without photos get the article
+   page's share picture; each story also gets a calm-mode score.
 4. **Profile** (`src/profile.mjs`). Every interaction moves the user's interests:
 
    | Signal | Weight |
@@ -226,7 +238,8 @@ flowchart LR
 7. **Notifications** (`src/notify.mjs`). A slot sends only if a story under six hours old is
    closer to one of your interests than three in four of the stories you genuinely read
    (measured leave-one-out), on a topic you strongly like, from a publisher you don't dislike,
-   and not something you've read or scrolled past. It needs 15 genuine reads before the first.
+   and not something you've read or scrolled past. It needs 10 genuine reads (8 s+) before the
+   first. How many a day is yours to choose (1–10, default 5).
 
 ## Configuration
 
@@ -278,12 +291,14 @@ Ideas, not promises. Each is a good first contribution:
 - OPML import and per-user custom feeds
 - AppImage, Flatpak and rpm packages
 - An installable mobile web app (PWA) with offline reading
-- A topic timeline that follows one story over several days
+- A topic timeline that follows one story over several days (an attempt to group the same event
+  across outlets and languages reached only ~80% accuracy and was left out)
 
 ## Privacy and security
 
 - Everything runs on your machine. There is no analytics and no third-party API; the language
-  model runs locally.
+  model runs locally. Newsdesk fetches the feeds and, for feeds without photos, the article page's
+  share picture — nothing about you is sent.
 - Your reading history lives in your own database. *Your interests → Reset my history* deletes it.
 - The bundled Postgres uses trust authentication and, like the web app, listens on
   **127.0.0.1 only**. Don't expose either to a network without adding authentication first.
