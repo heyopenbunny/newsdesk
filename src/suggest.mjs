@@ -1,72 +1,125 @@
 // Autocomplete for the search box: words and names that actually occur in the last week's
-// headlines ("soor" → "Vaibhav Sooryavanshi", "delhi a" → "Delhi AQI"), ranked by how often.
-// Built in memory from titles every 10 minutes; a lookup is a filter over a few thousand phrases.
+// headlines ("soor" → "Vaibhav Sooryavanshi", "delhi a" → "Delhi AQI"), ranked by how often, in the
+// user's languages only. Built in memory from titles every 10 minutes; a lookup is a filter over a
+// few thousand phrases. Also "did you mean": the closest real word to a misspelt one.
 import { q } from './db.mjs';
+import { STOP } from './stopwords.mjs';
 
 const REBUILD_MS = 10 * 60e3;
-const STOP = new Set(`the and for with from that this after over into will says said about what how why who are was were has have had
-its new more than all but not you your his her they their them been amid also just can could would should may might our out off
-here there when where which while than then now get gets got make makes made take takes one two three four five first last year
-years day days week today live latest news update updates video watch photos report know check full top best big know key amid
-under between against during before ahead back still even much many most some such only very like into onto upon via per vs
-में की के का को से ने पर और है हैं था थी थे लिए एक यह वह ये वो भी तो कर करें करने किया गया गई नहीं बाद साथ अब जब तक कि
-हो होगा होगी रहा रही रहे दिया दी जानें देखें बड़ा बड़ी नया नई आज`.split(/\s+/));
-
-let phrases = [];          // [{ text, key, n }] sorted by n desc
+let phrases = [];          // [{ text, key, n, langs:Set }] sorted by n desc
+let words = new Map();     // single-word key → phrase (for spelling suggestions)
 let builtAt = 0, building = null;
 
 function tokens(title) {
-  return (title.match(/[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N}'’.-]*/gu) || []).map((w) => w.replace(/['’.-]+$/u, '').replace(/['’]s$/u, ''));
+  return (title.match(/[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N}'’.-]*/gu) || [])
+    .map((w) => w.replace(/['’.-]+$/u, '').replace(/['’]s$/u, ''));
 }
-const isName = (w) => /^\p{Lu}/u.test(w);                  // Latin capitalised word
-const isWordy = (w) => w.length >= 3 && !STOP.has(w.toLowerCase()) && !/^\d+$/.test(w);
+const isLatin = (w) => /^[\p{Script=Latin}\d'’.-]+$/u.test(w);
+const isName = (w) => /^\p{Lu}/u.test(w);
+const isWordy = (w) => [...w].length >= 3 && !STOP.has(w.toLowerCase()) && !/^\d+$/.test(w);
 
 async function build() {
-  const { rows } = await q(`SELECT title FROM articles WHERE published_at > now() - interval '7 days'`);
+  const { rows } = await q(`SELECT title, lang FROM articles WHERE published_at > now() - interval '7 days'`);
   const count = new Map();
-  const add = (text) => {
+  const add = (text, lang, kind) => {
     const key = text.toLowerCase();
-    const c = count.get(key);
-    if (c) { c.n++; if (/^\p{Lu}/u.test(text) && !/^\p{Lu}/u.test(c.text)) c.text = text; } else count.set(key, { text, key, n: 1 });
+    let c = count.get(key);
+    if (!c) count.set(key, c = { text, key, n: 0, langs: new Set(), kind });
+    c.n++; c.langs.add(lang);
+    if (isName(text) && !isName(c.text)) c.text = text;   // prefer the capitalised form
   };
-  for (const { title } of rows) {
+  for (const { title, lang } of rows) {
     const ws = tokens(title);
     const seen = new Set();
-    const once = (t) => { const k = t.toLowerCase(); if (!seen.has(k)) { seen.add(k); add(t); } };
+    const once = (t, kind) => { const k = t.toLowerCase(); if (!seen.has(k)) { seen.add(k); add(t, lang, kind); } };
     for (let i = 0; i < ws.length; i++) {
-      if (isWordy(ws[i])) once(ws[i]);
-      // Names: runs of 2–3 capitalised words ("Vaibhav Sooryavanshi", "Bank of England" is skipped)
-      if (isName(ws[i]) && isWordy(ws[i])) {
+      if (isWordy(ws[i])) once(ws[i], 'word');
+      // Names: runs of 2–3 capitalised Latin words ("Vaibhav Sooryavanshi")
+      if (isName(ws[i]) && isWordy(ws[i]) && isLatin(ws[i])) {
         for (let len = 2; len <= 3 && i + len <= ws.length; len++) {
           const run = ws.slice(i, i + len);
-          if (!run.every((w) => isName(w) && isWordy(w))) break;
-          once(run.join(' '));
+          if (!run.every((w) => isName(w) && isWordy(w) && isLatin(w))) break;
+          once(run.join(' '), 'name');
         }
       }
-      // Two-word phrases in any script ("delhi aqi", "दिल्ली मेट्रो") when both words carry meaning.
-      if (i + 1 < ws.length && isWordy(ws[i]) && isWordy(ws[i + 1])) once(`${ws[i]} ${ws[i + 1]}`);
+      if (i + 1 < ws.length && isWordy(ws[i]) && isWordy(ws[i + 1])) once(`${ws[i]} ${ws[i + 1]}`, 'pair');
     }
   }
-  phrases = [...count.values()].filter((p) => p.n >= (p.key.includes(' ') ? 3 : 2)).sort((a, b) => b.n - a.n);
+  // One entry for singular and plural ("Gold Price" / "Gold Prices"): counts merge into the commoner.
+  for (const c of count.values()) {
+    if (!c.key.endsWith('s')) continue;
+    const one = count.get(c.key.slice(0, -1));
+    if (!one) continue;
+    const [keep, drop] = one.n >= c.n ? [one, c] : [c, one];
+    keep.n += drop.n; drop.langs.forEach((l) => keep.langs.add(l)); count.delete(drop.key);
+  }
+  // Two-word phrases that aren't names are kept only when common ("Anthropic launches" isn't).
+  phrases = [...count.values()]
+    .filter((p) => (p.kind === 'word' ? p.n >= 2 : p.kind === 'name' ? p.n >= 3 : p.n >= 5))
+    .sort((a, b) => b.n - a.n);
+  words = new Map(phrases.filter((p) => p.kind === 'word').map((p) => [p.key, p]));
   builtAt = Date.now();
 }
 
 async function ready() {
-  if (Date.now() - builtAt > REBUILD_MS && !building) building = build().finally(() => { building = null; });
+  if (Date.now() - builtAt > REBUILD_MS && !building) {
+    building = build().catch((e) => console.error('autocomplete rebuild failed:', e.message)).finally(() => { building = null; });
+  }
   if (!builtAt) await building;
 }
+const inLangs = (p, langs) => !langs || [...p.langs].some((l) => langs.includes(l));
 
-// Up to `limit` completions for what's typed so far: phrases starting with it first, then phrases
-// with a word starting with it (so "soor" also offers "Vaibhav Sooryavanshi").
-export async function suggest(prefix, limit = 6) {
+// Up to `limit` completions: phrases starting with what's typed first, then phrases with a word
+// starting with it (so "soor" also offers "Vaibhav Sooryavanshi").
+export async function suggest(prefix, limit = 6, langs = null) {
   await ready();
   const p = prefix.toLowerCase().replace(/\s+/g, ' ').trimStart();
   if (p.trim().length < 2) return [];
   const out = [], seen = new Set();
-  const push = (x) => { if (!seen.has(x.key) && x.key !== p.trim()) { seen.add(x.key); out.push(x.text); } };
+  const push = (x) => { if (!seen.has(x.key) && x.key !== p.trim() && inLangs(x, langs)) { seen.add(x.key); out.push(x.text); } };
   for (const x of phrases) { if (out.length >= limit) break; if (x.key.startsWith(p)) push(x); }
   if (out.length < limit && !p.includes(' ')) {
     for (const x of phrases) { if (out.length >= limit) break; if (x.key.includes(' ') && x.key.split(' ').some((w) => w.startsWith(p))) push(x); }
   }
+  if (!out.length) { const fixed = await correct(prefix, langs); if (fixed) out.push(fixed); }
   return out;
+}
+
+// "Did you mean": each word of 5+ letters that isn't a known word is replaced by the most common
+// known word within 1 (5–6 letters) or 2 (7+) edits. Returns the corrected query, or null.
+export async function correct(text, langs = null) {
+  await ready();
+  let changed = false;
+  const fixed = text.trim().split(/\s+/).map((w) => {
+    const k = w.toLowerCase();
+    if ([...k].length < 5 || words.has(k) || STOP.has(k)) return w;
+    const maxD = [...k].length <= 6 ? 1 : 2;
+    let best = null;
+    for (const p of words.values()) {
+      if (Math.abs(p.key.length - k.length) > maxD || !inLangs(p, langs)) continue;
+      if (best && p.n <= best.n) continue;
+      if (editDistance(k, p.key, maxD) <= maxD) best = p;
+    }
+    if (!best) return w;
+    changed = true;
+    return k === w ? best.key : best.text;          // keep the user's lower case if they typed it
+  });
+  return changed ? fixed.join(' ') : null;
+}
+
+// Levenshtein distance, giving up once it exceeds max.
+function editDistance(a, b, max) {
+  const A = [...a], B = [...b];
+  let prev = Array.from({ length: B.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= A.length; i++) {
+    const cur = [i];
+    let rowMin = i;
+    for (let j = 1; j <= B.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (A[i - 1] === B[j - 1] ? 0 : 1));
+      rowMin = Math.min(rowMin, cur[j]);
+    }
+    if (rowMin > max) return max + 1;
+    prev = cur;
+  }
+  return prev[B.length];
 }

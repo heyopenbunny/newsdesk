@@ -125,7 +125,7 @@ async function buildFeed(user, tzMin) {
            -- every word of a saved search in the title or summary (names e5 matches poorly)
            ARRAY(SELECT json_array_length(s.w) > 0 AND NOT EXISTS (
                    SELECT 1 FROM json_array_elements_text(s.w) AS t(word)
-                   WHERE NOT (a.title ~* t.word OR coalesce(a.summary, '') ~* t.word))
+                   WHERE NOT (translate(a.title, '.', '') ~* t.word OR translate(coalesce(a.summary, ''), '.', '') ~* t.word))
                  FROM sq s ORDER BY s.ord) AS words_saved
     FROM articles a
     LEFT JOIN (

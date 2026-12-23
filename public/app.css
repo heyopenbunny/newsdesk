@@ -429,3 +429,30 @@ main { max-width: 640px; margin: 0 auto; padding: 0 12px calc(env(safe-area-inse
 .suggest-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .suggest-text .typed { font-weight: 400; color: var(--muted); }
 .suggest-text b { font-weight: 600; }
+
+/* Search results: a flat list under a "query · N stories  [Follow]" line (no card around it). */
+html { scrollbar-gutter: stable; }
+.search-results { padding: 6px 6px 24px; }
+.search-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 2px 8px; }
+.search-count { min-width: 0; font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.search-count b { color: var(--text); font-weight: 600; }
+.follow-chip { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; font-size: 13px; font-weight: 600; color: var(--accent); border-color: var(--accent); }
+.follow-chip svg { margin: 0; color: currentColor; }
+.follow-chip[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+.search-fixed { margin: 0 2px 8px; font-size: 13px; color: var(--muted); }
+.link-inline { color: var(--accent); font: inherit; padding: 0; }
+.search-list { display: flex; flex-direction: column; }
+.search-list.loading { opacity: .55; transition: opacity .15s; }
+.search-list .mini-row { padding: 10px 2px; }
+.mini-row img { margin-left: auto; }
+.mini-row mark { background: none; color: inherit; font-weight: 700; text-decoration: underline; text-decoration-color: var(--accent); text-decoration-thickness: 2px; text-underline-offset: 2px; }
+.mini-row.skeleton { pointer-events: none; }
+.mini-row.skeleton .saved-text { flex: 1; gap: 8px; }
+.mini-row.skeleton .sk.thumb { width: 64px; height: 64px; border-radius: 10px; flex: none; }
+.search-empty { padding: 24px 4px; text-align: center; color: var(--muted); }
+.search-empty p { margin: 0 0 6px; }
+.suggest-sep { height: 1px; margin: 4px 20px; background: var(--line); }
+.suggest-box { border-bottom: 1px solid var(--line); }
+:root[data-theme="dark"] .suggest-box { box-shadow: 0 12px 28px rgba(0, 0, 0, .55); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme]) .suggest-box { box-shadow: 0 12px 28px rgba(0, 0, 0, .55); } }
+.bar-search input:focus { box-shadow: 0 0 0 2px var(--accent-soft); }

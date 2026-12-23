@@ -8,7 +8,7 @@ import { q, migrate, toSql } from './db.mjs';
 import { applyEvents, loadProfile, resetProfile } from './profile.mjs';
 import { feedPage } from './rank.mjs';
 import { queryVec, terms, topicFor, searchArticles } from './search.mjs';
-import { suggest } from './suggest.mjs';
+import { suggest, correct } from './suggest.mjs';
 import { probeImageSize, upgradeImageUrl } from './image-size.mjs';
 import { TOPICS, TOPIC_IDS } from './topics.mjs';
 import { LANGUAGES, LANG_IDS } from './languages.mjs';
@@ -52,41 +52,59 @@ const savedSearches = async (userId) => (await q(`SELECT id::text, query FROM sa
 app.get('/api/search', async (req, reply) => {
   const u = await getUser(req.query.user, req);
   if (!u) return reply.code(404).send({ error: 'unknown user' });
-  const text = cleanQuery(req.query.q);
-  if (text.length < 2) return { items: [], saved: false };
+  let text = cleanQuery(req.query.q);
+  if ([...text].length < 2) return { items: [], saved: null, topic: null };
   const p = await loadProfile(u.id);
-  const topic = topicFor(text, TOPICS);
-  const items = await searchArticles({ vec: await queryVec(text), words: terms(text), topic, langs: u.langs,
+  const run = async (t) => searchArticles({ vec: await queryVec(t), words: terms(t), topic: topicFor(t, TOPICS), langs: u.langs,
     hiddenSources: p.hiddenSources, hiddenTopics: p.hiddenTopics, limit: Math.min(Number(req.query.limit) || 30, 60) });
-  const saved = (await savedSearches(u.id)).some((s) => s.query.toLowerCase() === text.toLowerCase());
-  // A query that names a topic is offered as that topic (follow/unfollow), not as a saved search.
+  let items = await run(text), correctedFrom = null;
+  // A likely misspelling ("sooryavansi", "anthropik": a word no headline uses, a few letters from
+  // one that many do): show the corrected search when it finds at least as much.
+  const fixed = await correct(text, u.langs);
+  if (fixed && fixed.toLowerCase() !== text.toLowerCase()) {
+    const other = await run(fixed);
+    if (other.length >= items.length) { correctedFrom = text; text = fixed; items = other; }
+  }
+  const topic = topicFor(text, TOPICS);
   const t = topic && TOPICS.find((x) => x.id === topic);
-  return { items: items.map(({ cluster_id, sim, hits, ...it }) => it), saved,
-    topic: t ? { id: t.id, label: t.label, followed: u.followed.includes(t.id) } : null };
+  const savedRow = (await savedSearches(u.id)).find((s) => s.query.toLowerCase() === text.toLowerCase());
+  return {
+    query: text, correctedFrom,
+    items: items.map(({ sim, hits, ...it }) => it),
+    saved: savedRow ? { id: savedRow.id } : null,
+    // A query that names a topic is offered as that topic (follow/unfollow), not as a saved search.
+    topic: t ? { id: t.id, label: t.label, followed: u.followed.includes(t.id), hidden: p.hiddenTopics.includes(t.id) } : null,
+    canFollow: terms(text).length > 0,
+    words: terms(text),                 // for highlighting matches in headlines
+  };
 });
 
 // Autocomplete: the user's followed searches that match first, then words and names from the
-// week's headlines. With an empty box, just the followed searches.
+// week's headlines in the user's languages. With an empty box, just the followed searches.
 app.get('/api/suggest', async (req, reply) => {
   const u = await getUser(req.query.user, req);
   if (!u) return reply.code(404).send({ error: 'unknown user' });
   const text = String(req.query.q ?? '').slice(0, 80);
   const mine = (await savedSearches(u.id)).map((x) => x.query)
     .filter((x) => !text.trim() || x.toLowerCase().startsWith(text.trim().toLowerCase()));
-  const words = text.trim().length >= 2 ? await suggest(text, 8) : [];
+  const found = [...text.trim()].length >= 2 ? await suggest(text, 8, u.langs) : [];
   const seen = new Set(mine.map((x) => x.toLowerCase()));
-  return { followed: mine.slice(0, 5), words: words.filter((w) => !seen.has(w.toLowerCase())).slice(0, 6 - Math.min(mine.length, 3)) };
+  return { followed: mine.slice(0, 5), words: found.filter((w) => !seen.has(w.toLowerCase())).slice(0, 6 - Math.min(mine.length, 3)) };
 });
 
+const MAX_SAVED_SEARCHES = 20;
 app.post('/api/users/:id/searches', async (req, reply) => {
   const u = await getUser(req.params.id, req);
   if (!u) return reply.code(404).send({ error: 'unknown user' });
   const text = cleanQuery(req.body?.query);
-  if (text.length < 2) return reply.code(400).send({ error: 'query too short' });
-  if ((await savedSearches(u.id)).length >= 20) return reply.code(400).send({ error: 'at most 20 saved searches' });
-  await q(`INSERT INTO saved_searches (user_id, query, vec) VALUES ($1, $2, $3) ON CONFLICT (user_id, query) DO NOTHING`,
-    [u.id, text, toSql(await queryVec(text))]);
-  return { searches: await savedSearches(u.id) };
+  if (!terms(text).length) return reply.code(400).send({ error: 'Search for a name, place or subject to follow it' });
+  // Count and insert in one statement, so two quick taps can't pass the limit together.
+  const r = await q(`INSERT INTO saved_searches (user_id, query, vec)
+                     SELECT $1, $2, $3 WHERE (SELECT count(*) FROM saved_searches WHERE user_id = $1) < $4
+                     ON CONFLICT (user_id, query) DO NOTHING`, [u.id, text, toSql(await queryVec(text)), MAX_SAVED_SEARCHES]);
+  const searches = await savedSearches(u.id);
+  if (!r.rowCount && !searches.some((s) => s.query === text)) return reply.code(400).send({ error: `You can follow up to ${MAX_SAVED_SEARCHES} searches — remove one first` });
+  return { searches };
 });
 
 app.delete('/api/users/:id/searches/:sid', async (req, reply) => {
