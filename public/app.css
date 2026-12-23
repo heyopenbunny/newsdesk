@@ -474,3 +474,10 @@ html { scrollbar-gutter: stable; }
 .card.lead .overlay .breaking { color: #fff; background: var(--danger); padding: 2px 7px; border-radius: 6px; margin-right: 6px; }
 .card.lead .overlay .breaking::before { background: #fff; }
 .breaking.kicker { display: flex; margin: 0 0 5px; }
+
+/* Notifications a day: − Up to 5 a day + */
+.stepper { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 12px; }
+.stepper-value { min-width: 112px; text-align: center; font-size: 14px; font-weight: 500; }
+.stepper-btn { width: 36px; height: 36px; }
+.stepper-btn:disabled { opacity: .35; }
+.notify-times { margin-top: 6px; }

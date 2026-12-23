@@ -13,7 +13,7 @@ import { probeImageSize, upgradeImageUrl } from './image-size.mjs';
 import { TOPICS, TOPIC_IDS } from './topics.mjs';
 import { LANGUAGES, LANG_IDS } from './languages.mjs';
 import { authUser, registerAuthRoutes } from './auth.mjs';
-import { vapidKeys, markOpened, SLOTS, readiness } from './notify.mjs';
+import { vapidKeys, markOpened, slotsFor, readiness, MIN_PER_DAY, MAX_PER_DAY_CHOICE } from './notify.mjs';
 
 const PORT = Number(process.env.PORT || 4600);
 const EVENT_TYPES = new Set(['impression', 'click', 'dwell', 'like', 'dislike', 'save', 'unsave', 'share', 'hide_source', 'hide_topic']);
@@ -200,7 +200,7 @@ app.get('/api/users/:id', async (req, reply) => {
   return {
     id: u.id, langs: u.langs, followed: u.followed, calm: !!u.calm, searches: await savedSearches(u.id),
     account: u.google_sub ? { name: u.name, email: u.email, picture: u.picture } : null,
-    notify: { enabled: u.notify_enabled, slots: SLOTS, ...(await readiness(u.id)) },
+    notify: { enabled: u.notify_enabled, perDay: u.notify_max, min: MIN_PER_DAY, max: MAX_PER_DAY_CHOICE, slots: slotsFor(u.notify_max), ...(await readiness(u.id)) },
     profile: {
       events: p.eventCount,
       topTopics: top(p.topicAff, TOPICS.length).map((t) => ({ ...t, label: TOPICS.find((x) => x.id === t.key)?.label || t.key })),
@@ -216,6 +216,7 @@ app.patch('/api/users/:id', async (req, reply) => {
   if (req.body?.langs) await q(`UPDATE users SET langs=$2 WHERE id=$1`, [u.id, cleanLangs(req.body.langs)]);
   if (req.body?.followed) await q(`UPDATE users SET followed=$2 WHERE id=$1`, [u.id, cleanTopics(req.body.followed)]);
   if (typeof req.body?.notify === 'boolean') await q(`UPDATE users SET notify_enabled=$2 WHERE id=$1`, [u.id, req.body.notify]);
+  if (Number.isInteger(req.body?.notifyPerDay)) await q(`UPDATE users SET notify_max=$2 WHERE id=$1`, [u.id, Math.min(MAX_PER_DAY_CHOICE, Math.max(MIN_PER_DAY, req.body.notifyPerDay))]);
   if (typeof req.body?.calm === 'boolean') await q(`UPDATE users SET calm=$2 WHERE id=$1`, [u.id, req.body.calm]);
   if (req.body?.unhide) await q(`UPDATE user_profiles SET hidden_topics='{}', hidden_sources='{}' WHERE user_id=$1`, [u.id]);
   // Unhide one topic or source: { unhideTopic: 'ai' } / { unhideSource: 'The Hindu' }.

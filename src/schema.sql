@@ -172,3 +172,6 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS calm boolean NOT NULL DEFAULT false;
 -- Interest discovery: when the last suggestion was shown, and topics answered "not now" (topic → time).
 ALTER TABLE users ADD COLUMN IF NOT EXISTS suggested_at timestamptz;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS suggest_declined jsonb NOT NULL DEFAULT '{}';
+
+-- How many notifications a user wants a day (1–10, default 5); their times spread over the day.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS notify_max int NOT NULL DEFAULT 5;

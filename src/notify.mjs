@@ -17,9 +17,25 @@ import { dataPath } from './paths.mjs';
 import { breakingNow } from './rank.mjs';
 import { CALM_THRESHOLD } from './calm.mjs';
 
-export const SLOTS = ['08:00', '12:30', '17:30', '20:30'];   // user's local time
-const SLOT_WINDOW_MIN = 90;          // a slot can fire during the 90 min after it starts
-const MIN_GAP_H = 3;
+// How many a day is the user's choice (1–10, default 5). The times are spread evenly between 08:00
+// and 21:00 local (5 → 08:00, 11:15, 14:30, 17:45, 21:00); breaking alerts count toward the number.
+export const DEFAULT_PER_DAY = 5, MIN_PER_DAY = 1, MAX_PER_DAY_CHOICE = 10;
+const DAY_START = 8 * 60, DAY_END = 21 * 60;
+const clampPerDay = (n) => Math.min(MAX_PER_DAY_CHOICE, Math.max(MIN_PER_DAY, Number(n) || DEFAULT_PER_DAY));
+export function slotsFor(n = DEFAULT_PER_DAY) {
+  n = clampPerDay(n);
+  const step = n > 1 ? (DAY_END - DAY_START) / (n - 1) : 0;
+  return Array.from({ length: n }, (_, i) => {
+    const m = Math.round((DAY_START + i * step) / 15) * 15;            // on the quarter hour
+    return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  });
+}
+// A slot can fire for 90 min (less when they're close together); notifications stay ≥ 3 h apart
+// at 4 a day or fewer, closer when the user asked for more — never under 1 h.
+const spacingMin = (n) => (clampPerDay(n) > 1 ? (DAY_END - DAY_START) / (clampPerDay(n) - 1) : 24 * 60);
+const slotWindowMin = (n) => Math.min(90, spacingMin(n) - 15);
+const minGapH = (n) => Math.max(1, Math.min(3, (spacingMin(n) - 30) / 60));
+export const SLOTS = slotsFor(DEFAULT_PER_DAY);
 const FRESH_H = 6;
 // A "genuine read" = 8+ s in the story (the same rule the ranker uses), or a like/save/share.
 // 30 s was too strict for a popup people skim: a real user with 32 reads, all 6–20 s, never qualified.
@@ -50,14 +66,14 @@ export function vapidKeys() {
 }
 
 // Which slot (if any) is open now for a user at `tzMin`; returns e.g. "2026-12-22@12:30".
-export function openSlot(tzMin, now = new Date()) {
+export function openSlot(tzMin, now = new Date(), perDay = DEFAULT_PER_DAY) {
   const local = new Date(now.getTime() + tzMin * 60e3);
   const day = local.toISOString().slice(0, 10);
   const minutes = local.getUTCHours() * 60 + local.getUTCMinutes();
-  for (const s of SLOTS) {
+  for (const s of slotsFor(perDay)) {
     const [h, m] = s.split(':').map(Number);
     const start = h * 60 + m;
-    if (minutes >= start && minutes < start + SLOT_WINDOW_MIN) return `${day}@${s}`;
+    if (minutes >= start && minutes < start + slotWindowMin(perDay)) return `${day}@${s}`;
   }
   return null;
 }
@@ -80,12 +96,14 @@ export async function readiness(userId) {
 
 // dryRun: decide but don't record or send anything (used by `newsdesk notify-check`).
 export async function considerUser(user, { now = new Date(), force = false, dryRun = false } = {}) {
-  const slot = force ? `${new Date(now.getTime() + user.tz * 60e3).toISOString().slice(0, 16)}@forced` : openSlot(user.tz, now);
+  const perDay = clampPerDay(user.notify_max);
+  const slot = force ? `${new Date(now.getTime() + user.tz * 60e3).toISOString().slice(0, 16)}@forced` : openSlot(user.tz, now, perDay);
   if (!slot) return { skip: 'no slot open' };
 
   const { rows: recent } = await q(`SELECT slot, created_at, opened_at FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 10`, [user.id]);
   if (recent.some((r) => r.slot === slot)) return { skip: 'slot already used' };
-  if (!force && recent[0] && now - recent[0].created_at < MIN_GAP_H * 36e5) return { skip: 'too soon after the last one' };
+  if (!force && recent[0] && now - recent[0].created_at < minGapH(perDay) * 36e5) return { skip: 'too soon after the last one' };
+  if (!force && recent.filter((r) => now - r.created_at < 864e5).length >= perDay) return { skip: 'daily limit reached' };
 
   // Consecutive ignored notifications (old enough to judge) raise the bar, then pause.
   let misses = 0;
@@ -206,16 +224,16 @@ async function sendPush(n) {
 // ───────── breaking news alerts ─────────
 // Outside the four slots, a story that 10+ outlets publish within an hour may notify — a higher bar
 // than the feed's Breaking label (7). Stored news: one story in a week reached it (Clint Eastwood's
-// death, 15 outlets in an hour). It counts toward the 4-a-day limit and respects: 2 h since the last
+// death, 15 outlets in an hour). It counts toward the user's daily number and respects: 2 h since the last
 // notification, quiet hours 22:00–07:00 local, the user's languages, hidden topics/sources, calm
 // mode, and the pause after 5 ignored notifications.
-const ALERT_OUTLETS = 10, MAX_PER_DAY = 4, ALERT_GAP_H = 2, QUIET_FROM = 22, QUIET_TO = 7;
+const ALERT_OUTLETS = 10, ALERT_GAP_H = 2, QUIET_FROM = 22, QUIET_TO = 7;
 export async function considerBreaking(user, breaking, { now = new Date(), dryRun = false } = {}) {
   if (!breaking.size) return { skip: 'nothing breaking' };
   const localHour = new Date(now.getTime() + user.tz * 60e3).getUTCHours();
   if (localHour >= QUIET_FROM || localHour < QUIET_TO) return { skip: 'quiet hours' };
   const { rows: recent } = await q(`SELECT article_id, created_at, opened_at, slot FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 10`, [user.id]);
-  if (recent.filter((r) => now - r.created_at < 864e5).length >= MAX_PER_DAY) return { skip: 'daily limit reached' };
+  if (recent.filter((r) => now - r.created_at < 864e5).length >= clampPerDay(user.notify_max)) return { skip: 'daily limit reached' };
   if (recent[0] && now - recent[0].created_at < ALERT_GAP_H * 36e5) return { skip: 'too soon after the last one' };
   let misses = 0;
   for (const r of recent) { if (r.opened_at) break; if (now - r.created_at > MISS_AFTER_H * 36e5) misses++; }
@@ -252,11 +270,11 @@ export async function considerBreaking(user, breaking, { now = new Date(), dryRu
 
 // Called from the ingest loop after each fetch: everyone whose slot is open, then breaking alerts.
 export async function runNotifications({ now = new Date() } = {}) {
-  const { rows: users } = await q(`SELECT id, tz, langs, calm FROM users WHERE notify_enabled`);
+  const { rows: users } = await q(`SELECT id, tz, langs, calm, notify_max FROM users WHERE notify_enabled`);
   const breaking = await breakingNow(ALERT_OUTLETS);
   let sent = 0;
   for (const u of users) {
-    if (!openSlot(u.tz, now)) continue;
+    if (!openSlot(u.tz, now, u.notify_max)) continue;
     try {
       const r = await considerUser(u, { now });
       if (r.sent) { sent++; log(`sent to ${u.id.slice(0, 8)}: "${r.sent.title.slice(0, 60)}" (confidence ${r.sent.confidence.toFixed(2)})`); }

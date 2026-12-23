@@ -1143,6 +1143,22 @@ async function showSaved() {
   scrollTo(0, 0);
 }
 
+// "Up to N a day" with − / +: saved straight away; the times below update.
+function perDayStepper(n) {
+  let v = n.perDay;
+  const label = h('span', { class: 'stepper-value', 'aria-live': 'polite' });
+  const draw = () => { label.textContent = `Up to ${v} a day`; dec.disabled = v <= n.min; inc.disabled = v >= n.max; };
+  const change = async (d) => {
+    v = Math.min(n.max, Math.max(n.min, v + d)); draw();
+    clearTimeout(perDayStepper.t);
+    perDayStepper.t = setTimeout(async () => { await api(`/api/users/${userId}`, { method: 'PATCH', body: { notifyPerDay: v } }); showMe(); }, 500);
+  };
+  const dec = h('button', { class: 'icon-btn stepper-btn', 'aria-label': 'Fewer a day', onclick: () => change(-1) }, svg(`<path ${STROKE} d="M6 12h12"/>`, 18));
+  const inc = h('button', { class: 'icon-btn stepper-btn', 'aria-label': 'More a day', onclick: () => change(1) }, svg(ICON.plus, 18));
+  draw();
+  return h('div', { class: 'stepper', role: 'group', 'aria-label': 'Notifications a day' }, dec, label, inc);
+}
+
 function hiddenChip(label, body) {
   return h('button', { class: 'chip', 'aria-label': `Unhide ${label}`, onclick: async () => {
     await api(`/api/users/${userId}`, { method: 'PATCH', body });
@@ -1203,12 +1219,15 @@ async function showMe() {
       h('button', { class: 'chip add-chip', onclick: () => openSearch() }, svg(ICON.search, 14), h('span', { text: 'Follow a search' }))),
 
     h('h2', { text: 'Notifications' }),
-    h('p', { class: 'note', text: `Up to 4 a day (${me.notify.slots.join(', ')}), only for a fresh story we're confident you'll like. Ignored ones make us pickier.` }),
+    h('p', { class: 'note', text: `Only for a fresh story we're confident you'll like, or big breaking news. Ignored ones make us pickier.` }),
     me.notify.enabled ? h('p', { class: `note notify-status ${me.notify.reads >= me.notify.needed ? 'on' : 'waiting'}` }, me.notify.reads >= me.notify.needed
       ? 'On — we have enough reading to pick well.'
       : `Starts after ${me.notify.needed} stories read for ${me.notify.readSecs}+ seconds — ${me.notify.reads} so far.`) : null,
     h('div', { class: 'btn-row' },
       seg(me.notify.enabled ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], async (v) => { await api(`/api/users/${userId}`, { method: 'PATCH', body: { notify: v === 'on' } }); showMe(); }, 'Notifications'),
+      me.notify.enabled ? perDayStepper(me.notify) : null),
+    me.notify.enabled ? h('p', { class: 'note notify-times', text: `Around ${me.notify.slots.join(', ')} your time. Big breaking news can come between these, never 22:00–07:00.` }) : null,
+    h('div', { class: 'btn-row' },
       me.notify.enabled && pushSupported() && Notification.permission !== 'granted' && !IN_APP
         ? h('button', { class: 'btn', text: 'Also notify me in this browser', onclick: async () => { if (await enablePush()) { toast('Browser notifications on'); showMe(); } } })
         : null),
