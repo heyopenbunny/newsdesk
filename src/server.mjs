@@ -55,10 +55,14 @@ app.get('/api/search', async (req, reply) => {
   const text = cleanQuery(req.query.q);
   if (text.length < 2) return { items: [], saved: false };
   const p = await loadProfile(u.id);
-  const items = await searchArticles({ vec: await queryVec(text), words: terms(text), topic: topicFor(text, TOPICS), langs: u.langs,
+  const topic = topicFor(text, TOPICS);
+  const items = await searchArticles({ vec: await queryVec(text), words: terms(text), topic, langs: u.langs,
     hiddenSources: p.hiddenSources, hiddenTopics: p.hiddenTopics, limit: Math.min(Number(req.query.limit) || 30, 60) });
   const saved = (await savedSearches(u.id)).some((s) => s.query.toLowerCase() === text.toLowerCase());
-  return { items: items.map(({ cluster_id, sim, hits, ...it }) => it), saved };
+  // A query that names a topic is offered as that topic (follow/unfollow), not as a saved search.
+  const t = topic && TOPICS.find((x) => x.id === topic);
+  return { items: items.map(({ cluster_id, sim, hits, ...it }) => it), saved,
+    topic: t ? { id: t.id, label: t.label, followed: u.followed.includes(t.id) } : null };
 });
 
 // Autocomplete: the user's followed searches that match first, then words and names from the

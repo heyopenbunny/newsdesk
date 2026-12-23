@@ -995,7 +995,26 @@ async function runSearch() {
       } catch { toast("Couldn't change this search"); }
     };
   };
-  setFollow(r.saved);
+  if (r.topic) {
+    // "ai" is the AI topic: follow/unfollow the topic itself, no separate saved search.
+    let on = r.topic.followed;
+    const drawTopic = () => {
+      followBtn.textContent = on ? `Following ${r.topic.label} · topic` : `Follow ${r.topic.label}`;
+      followBtn.setAttribute('aria-pressed', String(on));
+    };
+    followBtn.onclick = async () => {
+      try {
+        const u = await api(`/api/users/${userId}`);
+        const followed = new Set(u.followed);
+        if (on) followed.delete(r.topic.id); else followed.add(r.topic.id);
+        await api(`/api/users/${userId}`, { method: 'PATCH', body: { followed: [...followed] } });
+        on = !on; drawTopic();
+        toast(on ? `Following ${r.topic.label}` : `Stopped following ${r.topic.label}`);
+        if (feed) feed.loadedAt = 0;
+      } catch { toast("Couldn't change this topic"); }
+    };
+    drawTopic();
+  } else setFollow(r.saved);
   searchView.replaceChildren(h('section', { class: 'panel search-panel' },
     r.items.length ? followBtn : null,
     h('div', { class: 'saved-list' }, ...(r.items.length ? r.items.map((it) => miniRow(it))
