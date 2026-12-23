@@ -156,9 +156,13 @@ main { max-width: 640px; margin: 0 auto; padding: 0 12px calc(env(safe-area-inse
 /* Source · time · +N sources: one quiet line. */
 .foot .src { flex: 1; min-width: 0; display: flex; align-items: center; font-size: 12px; color: var(--muted); white-space: nowrap; }
 /* Space priority on this line: the time always shows, then the source (shortened if needed), and
-   "+N sources" gives way first. */
+   "+N sources" gives way first. The time and "+N sources" are separate items of the line (the
+   wrapper is display: contents) so each can keep or give up its own room; nothing spills over the
+   ♡ ⋯ buttons. */
+.foot .src { overflow: hidden; }
 .foot .src .pub { flex: 0 1 auto; min-width: 2.5em; font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
-.foot .src .when { margin-left: 0; gap: 0; flex: 0 1 auto; min-width: min-content; display: inline-flex; overflow: hidden; }
+
+.foot .src .when { display: contents; }
 .foot .src .when > span:first-child { flex: none; }
 .foot .src .when .more { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .foot .src .when > span::before { content: '·'; margin: 0 5px; color: var(--faint); }
@@ -462,9 +466,11 @@ html { scrollbar-gutter: stable; }
 .suggest-tag { margin-left: auto; flex: none; font-size: 11.5px; color: var(--faint); }
 
 /* Breaking: 7+ outlets within an hour (src/rank.mjs). A small red label before the source. */
-.breaking { flex: none; display: inline-flex; align-items: center; gap: 5px; margin-right: 8px; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--danger); }
-.breaking::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: pulse-dot 2s ease-in-out infinite; }
+.breaking { flex: none; display: inline-flex; align-items: center; gap: 5px; margin-right: 6px; font-size: 11px; line-height: 1; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--danger); }
+/* The dot is centred on the capital letters (they sit above the line's middle), not on the line. */
+.breaking::before { content: ''; flex: none; width: 7px; height: 7px; border-radius: 50%; background: currentColor; transform: translateY(-0.5px); animation: pulse-dot 2s ease-in-out infinite; }
 @keyframes pulse-dot { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .breaking::before { animation: none; } }
 .card.lead .overlay .breaking { color: #fff; background: var(--danger); padding: 2px 7px; border-radius: 6px; margin-right: 6px; }
 .card.lead .overlay .breaking::before { background: #fff; }
+.breaking.kicker { display: flex; margin: 0 0 5px; }
