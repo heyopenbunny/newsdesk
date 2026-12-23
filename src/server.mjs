@@ -14,7 +14,7 @@ import { authUser, registerAuthRoutes } from './auth.mjs';
 import { vapidKeys, markOpened, SLOTS, readiness } from './notify.mjs';
 
 const PORT = Number(process.env.PORT || 4600);
-const EVENT_TYPES = new Set(['impression', 'click', 'dwell', 'like', 'dislike', 'save', 'share', 'hide_source', 'hide_topic']);
+const EVENT_TYPES = new Set(['impression', 'click', 'dwell', 'like', 'dislike', 'save', 'unsave', 'share', 'hide_source', 'hide_topic']);
 const LANGS = new Set(LANG_IDS);
 
 const app = Fastify({ logger: { level: 'warn' }, bodyLimit: 256 * 1024 });
@@ -43,6 +43,20 @@ app.post('/api/users', async (req) => {
   return { id };
 });
 
+// Saved stories: articles whose latest save/unsave event is a save, newest first.
+app.get('/api/users/:id/saved', async (req, reply) => {
+  const u = await getUser(req.params.id, req);
+  if (!u) return reply.code(404).send({ error: 'unknown user' });
+  const { rows } = await q(`
+    SELECT a.id::text, a.url, a.title, a.image, a.publisher, a.lang, a.published_at AS "publishedAt", s.created_at AS "savedAt"
+    FROM (SELECT DISTINCT ON (article_id) article_id, type, created_at FROM events
+          WHERE user_id = $1 AND type IN ('save', 'unsave') AND article_id IS NOT NULL
+          ORDER BY article_id, created_at DESC) s
+    JOIN articles a ON a.id = s.article_id
+    WHERE s.type = 'save' ORDER BY s.created_at DESC LIMIT 200`, [u.id]);
+  return { items: rows };
+});
+
 app.get('/api/users/:id', async (req, reply) => {
   const u = await getUser(req.params.id, req);
   if (!u) return reply.code(404).send({ error: 'unknown user' });
@@ -68,6 +82,9 @@ app.patch('/api/users/:id', async (req, reply) => {
   if (req.body?.followed) await q(`UPDATE users SET followed=$2 WHERE id=$1`, [u.id, cleanTopics(req.body.followed)]);
   if (typeof req.body?.notify === 'boolean') await q(`UPDATE users SET notify_enabled=$2 WHERE id=$1`, [u.id, req.body.notify]);
   if (req.body?.unhide) await q(`UPDATE user_profiles SET hidden_topics='{}', hidden_sources='{}' WHERE user_id=$1`, [u.id]);
+  // Unhide one topic or source: { unhideTopic: 'ai' } / { unhideSource: 'The Hindu' }.
+  if (typeof req.body?.unhideTopic === 'string') await q(`UPDATE user_profiles SET hidden_topics = array_remove(hidden_topics, $2) WHERE user_id=$1`, [u.id, req.body.unhideTopic]);
+  if (typeof req.body?.unhideSource === 'string') await q(`UPDATE user_profiles SET hidden_sources = array_remove(hidden_sources, $2) WHERE user_id=$1`, [u.id, req.body.unhideSource]);
   return { ok: true };
 });
 

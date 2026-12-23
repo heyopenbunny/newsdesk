@@ -16,7 +16,16 @@ import { TOPICS } from './topics.mjs';
 import { learnedScore } from './ranker-model.mjs';
 
 const WINDOW_DAYS = 7;
-const PER_DAY = 150;              // best N per day, then the feed moves on to the previous day
+const PER_DAY = 150;
+const NEAR_COPY = 0.92, SAME_EVENT = 0.85;   // cosine similarity between two stories' embeddings
+const unit = (text) => {
+  if (!text) return null;
+  const v = Float32Array.from(JSON.parse(text));
+  let n = 0; for (const x of v) n += x * x;
+  n = Math.sqrt(n) || 1; for (let i = 0; i < v.length; i++) v[i] /= n;
+  return v;
+};
+const dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };              // best N per day, then the feed moves on to the previous day
 const EXPLORE_EVERY = 8;          // 1 slot in 8 is something outside the user's usual topics
 const SESSION_TTL_MS = 30 * 60e3;
 const sessions = new Map();       // sessionId -> { userId, items, created }
@@ -168,9 +177,22 @@ async function buildFeed(user, tzMin) {
   const usedClusters = new Set();
   for (const key of [...byDay.keys()].sort().reverse()) {
     const pool = byDay.get(key).filter((r) => r.url).sort((a, b) => b.score - a.score);
+    // Embeddings for the cards that can realistically be picked (for the same-event checks below).
+    const head = pool.slice(0, 250);
+    if (head.length) {
+      const { rows: ev } = await q(`SELECT id, embedding::text AS e FROM articles WHERE id = ANY($1)`, [head.map((r) => r.id)]);
+      const e = new Map(ev.map((x) => [String(x.id), x.e]));
+      for (const r of head) r.e = e.get(String(r.id));
+    }
     const outlets = outletsByDay.get(key);   // coverage count per story, shown as "+N sources"
     const picked = [];
     const recentPubs = [], recentTopics = [];
+    // Same event told twice: a near-copy in another cluster (or language) is merged into the shown
+    // card's "+N sources"; a looser match (same event, other angle or language) is kept 6+ cards away.
+    const recentVecs = [];
+    const vecOf = (r) => (r.vec ??= unit(r.e));               // parsed only for cards considered
+    const nearCopyOf = (r) => vecOf(r) && picked.find((x) => x.vec && dot(x.vec, r.vec) >= NEAR_COPY);
+    const echoes = (r) => vecOf(r) && recentVecs.some((v) => dot(v, r.vec) >= SAME_EVENT);
     // No topic takes more than 40% of a day: one dominant interest (or one huge news day) must
     // not crowd out a user's other interests, or they never get read and so never get learned.
     const topicCount = {};
@@ -181,22 +203,27 @@ async function buildFeed(user, tzMin) {
       const exploring = picked.length % EXPLORE_EVERY === EXPLORE_EVERY - 1 && conf > 0.2;
       if (exploring) {
         // A popular story outside the user's current top topics.
-        idx = pool.findIndex((r) => !usedClusters.has(r.cluster_id) && explorable(r));
+        idx = pool.findIndex((r) => !usedClusters.has(r.cluster_id) && explorable(r) && !echoes(r));
         explored = idx >= 0;
       }
       if (idx === undefined || idx < 0) {
         // Best remaining story that is not a repeat of a shown story, not the same publisher as
         // the last 3 cards, and not a 3rd consecutive card on the same topic. Look ahead 40.
         idx = pool.slice(0, 60).findIndex((r) => !usedClusters.has(r.cluster_id) && !recentPubs.includes(r.publisher)
-          && !(recentTopics.length >= 2 && recentTopics.every((t) => t === r.topics[0])) && underCap(r));
+          && !(recentTopics.length >= 2 && recentTopics.every((t) => t === r.topics[0])) && underCap(r) && !echoes(r));
+        if (idx < 0) idx = pool.findIndex((r) => !usedClusters.has(r.cluster_id) && !echoes(r));
         if (idx < 0) idx = pool.findIndex((r) => !usedClusters.has(r.cluster_id));
         if (idx < 0) break;
       }
       const [r] = pool.splice(idx, 1);
       usedClusters.add(r.cluster_id);
+      const twin = nearCopyOf(r);
+      if (twin) { twin.outlets += outlets.get(r.cluster_id) || 1; continue; }
+      if (vecOf(r)) { recentVecs.push(r.vec); if (recentVecs.length > 6) recentVecs.shift(); }
       topicCount[r.topics[0]] = (topicCount[r.topics[0]] || 0) + 1;
       recentPubs.push(r.publisher); if (recentPubs.length > 3) recentPubs.shift();
       recentTopics.push(r.topics[0]); if (recentTopics.length > 2) recentTopics.shift();
+      delete r.e;
       picked.push({ ...r, explore: explored, outlets: outlets.get(r.cluster_id) || 1 });
       if (++i > 5000) break;
     }

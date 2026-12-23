@@ -51,6 +51,7 @@ const ICON = {
   back: `<path ${STROKE} d="M15 18l-6-6 6-6"/>`,
   external: `<path ${STROKE} d="M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/>`,
   close: `<path ${STROKE} d="M6 6l12 12M18 6L6 18"/>`,
+  chevron: `<path ${STROKE} d="M9 6l6 6-6 6"/>`,
   alert: `<circle ${STROKE} cx="12" cy="12" r="9"/><path ${STROKE} d="M12 8v5M12 16.5v.01"/>`,
   inbox: `<path ${STROKE} d="M4 13l2.5-7h11L20 13v6H4zM4 13h5l1 2h4l1-2h5"/>`,
   clock: `<circle ${STROKE} cx="12" cy="12" r="9"/><path ${STROKE} d="M12 7v5l3 2"/>`,
@@ -117,7 +118,7 @@ function flush(useBeacon = false) {
   if (!queue.length || !userId) return;
   const body = JSON.stringify({ user: userId, token: token || undefined, events: queue.splice(0, queue.length) });
   if (useBeacon && navigator.sendBeacon) navigator.sendBeacon('/api/events', new Blob([body], { type: 'text/plain' }));
-  else fetch('/api/events', { method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { 'x-nd-token': token } : {}) }, body, keepalive: true }).catch(() => {});
+  else return fetch('/api/events', { method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { 'x-nd-token': token } : {}) }, body, keepalive: true }).catch(() => {});
 }
 setInterval(flush, 5000);
 
@@ -136,7 +137,16 @@ const impressionObserver = new IntersectionObserver((entries) => {
 function settleCard(id) {
   const secs = (performance.now() - visibleSince.get(id)) / 1000;
   visibleSince.delete(id);
-  if (secs >= 0.5 && !impressed.has(id)) { impressed.add(id); track('impression', id, secs, served.get(id)); }
+  if (secs >= 0.5 && !impressed.has(id)) { impressed.add(id); track('impression', id, secs, served.get(id)); rememberShown(id); }
+}
+// Stories that have been on screen (kept on this device). When the feed is opened again, new
+// stories come first and a "Seen before" line marks where the already-skimmed ones start.
+const shownIds = new Set(JSON.parse(localStorage.getItem('nd.shown') || '[]'));
+let shownSave;
+function rememberShown(id) {
+  shownIds.delete(id); shownIds.add(id);
+  clearTimeout(shownSave);
+  shownSave = setTimeout(() => localStorage.setItem('nd.shown', JSON.stringify([...shownIds].slice(-1500))), 1000);
 }
 const settleVisibleCards = () => { for (const id of [...visibleSince.keys()]) settleCard(id); };
 function resumeVisibleCards() {
@@ -373,7 +383,7 @@ function openMenu(item, cardEl, opener) {
   const mi = (icon, text, fn) => h('button', { role: 'menuitem', onclick: act(fn) }, svg(icon), h('span', { lang: item.lang, text }));
   const sheet = h('div', { class: 'sheet', role: 'menu', 'aria-label': 'Story options' },
     h('div', { class: 'why' }, h('div', { class: 'sheet-title', lang: item.lang, text: item.title }), item.reason ? `Why you're seeing this: ${item.reason}` : item.publisher),
-    mi(ICON.bookmark, 'Save', () => { track('save', item.id); toast('Saved'); }),
+    mi(ICON.bookmark, 'Save', () => { track('save', item.id); toast('Saved', { label: 'View', run: () => { location.hash = '#saved'; } }, 3500); }),
     mi(ICON.share, 'Share', () => shareStory(item, opener)),
     h('hr'),
     mi(ICON.thumbDown, 'Not interested in this story', () => hideCard(cardEl, 'Fewer stories like this', () => track('dislike', item.id))),
@@ -474,7 +484,7 @@ function card(item, lead) {
   });
   const title = h('h3', { class: 'card-title', lang: item.lang, text: item.title });
   const explore = item.reason === 'Something new for you';
-  const el = h('article', { class: `card ${lead ? 'lead' : 'row'}${seen.has(String(item.id)) ? ' seen' : ''}`, 'data-id': item.id, title: item.reason || '' },
+  const el = h('article', { class: `card ${lead ? 'lead' : 'row'}${seen.has(String(item.id)) ? ' seen' : ''}`, 'data-id': item.id },
     lead
       ? h('a', { class: 'card-link', href: url, target: '_blank', rel: 'noopener noreferrer', onclick: onClick, onpointerdown: warmUp, onpointerenter: hoverIntent, onpointerleave: () => clearTimeout(hoverTimer) },
           h('div', { class: 'img-wrap' }, image,
@@ -487,7 +497,7 @@ function card(item, lead) {
       // Row cards: the headline leads; source and time sit quietly down here (the lead card shows
       // them on its photo).
       lead ? h('span', { class: 'src' }) : h('span', { class: 'src' }, h('span', { class: 'pub', text: item.publisher }), when()),
-      // Why it's here: the card's hover tooltip (and the ⋯ sheet). Only "something new" gets a mark.
+      // Why it's here lives in the ⋯ sheet. Only "something new" gets a mark.
       explore ? h('span', { class: 'reason explore', 'aria-label': item.reason }, svg(ICON.spark, 12)) : null,
       h('div', { class: 'actions' }, likeBtn,
         h('button', { class: 'icon-btn', 'aria-label': 'More options', 'aria-haspopup': 'menu', onclick: (e) => openMenu(item, el, e.currentTarget) }, svg(ICON.more)))),
@@ -516,6 +526,15 @@ const LEAD_MIN_W = 640, MIN_W = 300, MIN_H = 170;
 const leadable = (it) => (it.imageW || 0) >= LEAD_MIN_W;
 function renderItems(items) {
   items = [...items];
+  // First page of a fresh feed: within the first day, unseen stories first, then the ones already
+  // shown on an earlier visit, behind a quiet divider.
+  let dividerBefore = null;
+  if (!feed.count && feed.seenBefore.size) {
+    const day = items[0]?.day;
+    const first = items.filter((it) => it.day === day), rest = items.slice(first.length);
+    const fresh = first.filter((it) => !feed.seenBefore.has(it.id)), old = first.filter((it) => feed.seenBefore.has(it.id));
+    if (fresh.length >= 3 && old.length) { items = [...fresh, ...old, ...rest]; dividerBefore = old[0].id; }
+  }
   for (let i = 0; i < items.length; i++) {
     const newDay = items[i].day !== (i ? items[i - 1].day : feed.lastDay);
     if (!newDay || leadable(items[i])) continue;
@@ -528,6 +547,7 @@ function renderItems(items) {
     feed.ids.add(item.id);
     const newDay = item.day !== feed.lastDay;
     if (newDay) { feed.lastDay = item.day; frag.append(h('h2', { class: 'day', text: item.dayLabel })); }
+    if (item.id === dividerBefore) frag.append(h('div', { class: 'seen-divider', role: 'separator' }, h('span', { text: 'Seen before' })));
     frag.append(card(item, newDay && leadable(item)));
     feed.count++;
   }
@@ -575,7 +595,7 @@ function newFeedState(session) {
   const list = h('div', { class: 'feed' });
   const tail = h('div');
   const sentinel = h('div', { style: 'height:1px', 'aria-hidden': 'true' });
-  return { list, tail, sentinel, session, offset: 0, done: false, loading: false, paused: false, lastDay: null, ids: new Set(), count: 0, loadedAt: Date.now() };
+  return { list, tail, sentinel, session, offset: 0, done: false, loading: false, paused: false, lastDay: null, ids: new Set(), count: 0, loadedAt: Date.now(), seenBefore: new Set(shownIds) };
 }
 
 async function showFeed() {
@@ -731,8 +751,10 @@ const TOPIC_ICON = {
 };
 const CHECK = `<path ${STROKE} d="M5 12.5l4.5 4.5L19 7.5"/>`;
 // Language grid: native name, English name underneath. Used by onboarding and the interests page.
-function languageGrid(languages, selected, onChange) {
-  return h('div', { class: 'langs' }, languages.map((l) => {
+// { show: n }: only the picked languages and the first n, plus a "More languages" button.
+function languageGrid(languages, selected, onChange, { show } = {}) {
+  const first = show ? new Set([...new Set([...languages.filter((l) => selected.has(l.id)), ...languages])].slice(0, Math.max(show, selected.size)).map((l) => l.id)) : null;
+  const grid = h('div', { class: 'langs' }, languages.map((l) => {
     const b = h('button', { class: 'lang', 'aria-pressed': String(selected.has(l.id)), lang: l.id, title: `${l.name} · ${l.feeds} sources` },
       h('span', { class: 'tick' }, svg(CHECK, 14)),
       h('span', { class: 'names' }, h('span', { class: 'native', text: l.native }), l.native !== l.name ? h('span', { class: 'en', lang: 'en', text: l.name }) : null));
@@ -742,8 +764,16 @@ function languageGrid(languages, selected, onChange) {
       b.setAttribute('aria-pressed', String(selected.has(l.id)));
       onChange?.();
     };
+    if (first && !first.has(l.id)) b.hidden = true;
     return b;
   }));
+  const hiddenCount = first ? languages.length - first.size : 0;
+  if (!hiddenCount) return grid;
+  const more = h('button', { class: 'link more-langs', text: `More languages (${hiddenCount})`, onclick: () => {
+    for (const b of grid.querySelectorAll('.lang[hidden]')) b.hidden = false;
+    more.remove();
+  } });
+  return h('div', {}, grid, more);
 }
 // First-run default: English plus the browser's other languages we have feeds for; else English + Hindi.
 function defaultLangs(languages) {
@@ -773,14 +803,14 @@ async function showOnboarding() {
   const [topics, languages] = await Promise.all([api('/api/topics'), api('/api/languages')]);
   const langs = defaultLangs(languages);
   const followed = new Set();
-  const MIN = 3;
+  // Topics are optional: the feed starts from popular stories and learns from reading anyway.
   const go = h('button', { class: 'btn primary', disabled: true });
   const count = h('span', { class: 'count' });
   const update = () => {
     const n = followed.size;
-    go.disabled = n < MIN || !langs.size;
-    go.textContent = !langs.size ? 'Pick a language' : n < MIN ? `Pick ${MIN - n} more` : 'Show my feed';
-    count.textContent = `${n} picked`;
+    go.disabled = !langs.size;
+    go.textContent = !langs.size ? 'Pick a language' : 'Show my feed';
+    count.textContent = n ? `${n} ${n === 1 ? 'topic' : 'topics'} picked` : 'Topics are optional';
   };
   go.onclick = async () => {
     go.disabled = true;
@@ -797,18 +827,59 @@ async function showOnboarding() {
   view.replaceChildren(
     h('section', { class: 'onboard' },
       h('div', { class: 'welcome' },
-        h('img', { src: '/logo.svg', alt: '', width: 56, height: 56 }),
         h('h1', { text: 'Welcome to Newsdesk' }),
-        h('p', { text: 'Pick what you like. Your feed learns from what you read — and how long you read it.' })),
+        h('p', { text: 'Your feed learns from what you read — and how long you read it.' })),
       h('h2', { text: 'Languages' }),
-      languageGrid(languages, langs, update),
-      h('h2', {}, 'Topics ', h('span', { class: 'sub', text: `· pick at least ${MIN}` })),
+      languageGrid(languages, langs, update, { show: 6 }),
+      h('h2', {}, 'Topics ', h('span', { class: 'sub', text: '· optional' })),
       h('div', { class: 'tiles' }, topics.map((t) => topicTile(t, followed, update))),
       signIn),
     h('div', { class: 'actionbar' }, count, go));
 }
 
 // ───────── "your interests" page ─────────
+// ───────── saved stories ─────────
+async function showSaved() {
+  const { items } = await api(`/api/users/${userId}/saved`);
+  const list = h('div', { class: 'saved-list' });
+  const empty = () => h('p', { class: 'note', text: 'Nothing saved yet. Use ⋯ → Save on a story to keep it here.' });
+  for (const it of items) {
+    const url = safeUrl(it.url), img = safeUrl(it.image);
+    const open = (e) => {
+      if (IN_APP) { e.preventDefault(); openStory({ ...it, outlets: 1 }); return; }
+      track('click', it.id); flush();
+    };
+    const row = h('div', { class: 'saved-row' },
+      h('a', { class: 'saved-link', href: url, target: '_blank', rel: 'noopener noreferrer', onclick: open },
+        img ? h('img', { src: img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onerror: (e) => e.target.remove() }) : h('span', { class: 'thumb-blank' }),
+        h('span', { class: 'saved-text' },
+          h('span', { class: 'saved-title', lang: it.lang, text: it.title }),
+          h('span', { class: 'saved-meta', text: `${it.publisher} · saved ${ago(it.savedAt)} ago` }))),
+      h('button', { class: 'icon-btn', 'aria-label': 'Remove from saved', title: 'Remove from saved', onclick: () => {
+        track('unsave', it.id); flush();
+        row.remove();
+        if (!list.children.length) list.replaceChildren(empty());
+        toast('Removed', { label: 'Undo', run: async () => { track('save', it.id); await flush(); showSaved(); } }, 4000);
+      } }, svg(ICON.close, 18)));
+    list.append(row);
+  }
+  if (!items.length) list.append(empty());
+  view.replaceChildren(h('section', { class: 'panel' },
+    h('div', { class: 'panel-head' },
+      h('button', { class: 'icon-btn', 'aria-label': 'Back', title: 'Back', onclick: () => history.length > 1 ? history.back() : (location.hash = '') }, svg(ICON.back, 22)),
+      h('h1', { text: 'Saved' })),
+    list));
+  scrollTo(0, 0);
+}
+
+function hiddenChip(label, body) {
+  return h('button', { class: 'chip', 'aria-label': `Unhide ${label}`, onclick: async () => {
+    await api(`/api/users/${userId}`, { method: 'PATCH', body });
+    toast(`${label} is back in your feed`);
+    showMe();
+  } }, h('span', { text: label }), svg(ICON.close, 14));
+}
+
 async function showMe() {
   flush();
   feed = null;
@@ -843,6 +914,7 @@ async function showMe() {
       h('button', { class: 'icon-btn', 'aria-label': 'Back to feed', title: 'Back to feed', onclick: () => { location.hash = ''; } }, svg(ICON.back, 22)),
       h('h1', { text: 'Your interests' })),
     h('p', { text: `Learned from ${me.profile.events} interactions. Recent reading counts most; older interests fade over about a week.` }),
+    h('button', { class: 'nav-row', onclick: () => { location.hash = '#saved'; } }, svg(ICON.bookmark, 20), h('span', { text: 'Saved stories' }), svg(ICON.chevron, 18)),
     h('h2', { text: 'Languages' }),
     languageGrid(languages, myLangs, saveLangs),
 
@@ -868,8 +940,12 @@ async function showMe() {
     h('p', { class: 'note', text: "To stop seeing a source, use ⋯ on one of its stories." }),
     ...rows(me.profile.topSources, (t) => t.key),
     hidden.length ? h('div', {},
-      h('h2', { text: 'Hidden' }), h('p', { class: 'note', text: hidden.join(', ') }),
-      h('div', { class: 'btn-row' }, h('button', { class: 'btn', text: 'Unhide all', onclick: async () => { await api(`/api/users/${userId}`, { method: 'PATCH', body: { unhide: true } }); toast('Everything is visible again'); showMe(); } }))) : null,
+      h('h2', { text: 'Hidden' }),
+      h('p', { class: 'note', text: 'Tap × to see it in your feed again.' }),
+      h('div', { class: 'chips' },
+        ...me.profile.hiddenTopics.map((t) => hiddenChip(topics.find((x) => x.id === t)?.label || t, { unhideTopic: t })),
+        ...me.profile.hiddenSources.map((s) => hiddenChip(s, { unhideSource: s }))),
+      hidden.length > 2 ? h('div', { class: 'btn-row' }, h('button', { class: 'btn', text: 'Unhide all', onclick: async () => { await api(`/api/users/${userId}`, { method: 'PATCH', body: { unhide: true } }); toast('Everything is visible again'); showMe(); } })) : null) : null,
 
     me.account || cfg.googleClientId ? h('h2', { text: 'Account' }) : null,
     me.account
@@ -937,6 +1013,7 @@ function route() {
   closeStory(false);
   document.body.classList.toggle('onboarding', !userId);
   if (!userId) return showOnboarding().catch(() => view.replaceChildren(stateView(ICON.alert, "Couldn't reach Newsdesk", 'Check that it is running, then try again.', [h('button', { class: 'btn', text: 'Try again', onclick: route })])));
+  if (location.hash === '#saved') return showSaved().catch((e) => { if (e.status === 404) { forget(); route(); } else toast("Couldn't load saved stories"); });
   if (location.hash === '#me') return showMe().catch((e) => { if (e.status === 404) { forget(); route(); } else toast("Couldn't load your interests"); });
   showFeed();
 }

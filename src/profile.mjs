@@ -118,7 +118,8 @@ export async function loadProfile(userId) {
 
 export async function resetProfile(userId) {
   await q(`DELETE FROM user_profiles WHERE user_id=$1`, [userId]);
-  await q(`DELETE FROM events WHERE user_id=$1`, [userId]);
+  // Saved stories are bookmarks, not reading history: they survive a reset.
+  await q(`DELETE FROM events WHERE user_id=$1 AND type NOT IN ('save', 'unsave')`, [userId]);
 }
 
 // Recompute a profile from the full event log (after merging an anonymous history into an

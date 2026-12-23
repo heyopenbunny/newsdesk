@@ -140,7 +140,9 @@ export async function refreshPopularity() {
 }
 
 export async function prune() {
-  const r = await q(`DELETE FROM articles WHERE published_at < now() - ($1 || ' days')::interval`, [KEEP_DAYS]);
+  // Saved stories are kept (someone's bookmark); everything else goes after KEEP_DAYS.
+  const r = await q(`DELETE FROM articles a WHERE a.published_at < now() - ($1 || ' days')::interval
+                     AND NOT EXISTS (SELECT 1 FROM events e WHERE e.article_id = a.id AND e.type = 'save')`, [KEEP_DAYS]);
   return r.rowCount;
 }
 
