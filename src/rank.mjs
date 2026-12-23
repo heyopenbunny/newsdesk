@@ -62,10 +62,30 @@ function dayLabel(key, todayKey) {
 // (outside the learned model, which never saw this signal), scaled to whichever scorer is active.
 const SAVED_SIM = 0.84, SAVED_FULL = 0.88;          // e5 query↔passage: 0.84 starts to match, 0.88 clearly
 const SAVED_BOOST = 0.35, SAVED_BOOST_LEARNED = 1.2;
+// Breaking: a story that 7+ different outlets published within one hour, for 6 hours after it broke.
+// Backtested on 30 h of stored news: ~3 a day, all big (Clint Eastwood's death: 15 outlets in an
+// hour; SpaceX booster catch; Trump–Eisenkot; India captain named). At 6 outlets smaller news joins
+// (~7 a day); at 4 it's noise. It gets a modest lift, even outside the user's interests.
+const BREAKING_OUTLETS = 7, BREAKING_WINDOW_MIN = 60, BREAKING_FOR_H = 6;
+const BREAKING_BOOST = 0.15, BREAKING_BOOST_LEARNED = 0.6;
+const LIFTS = new Set(['saved', 'breaking']);        // added on top: the learned model never saw these
 function score(parts) {
   const learned = learnedScore(parts);
-  const base = learned ?? Object.entries(parts).reduce((a, [k, v]) => a + (k === 'saved' ? 0 : v), 0);
-  return base + (parts.saved || 0) * (learned == null ? SAVED_BOOST : SAVED_BOOST_LEARNED);
+  const base = learned ?? Object.entries(parts).reduce((a, [k, v]) => a + (LIFTS.has(k) ? 0 : v), 0);
+  return base + (parts.saved || 0) * (learned == null ? SAVED_BOOST : SAVED_BOOST_LEARNED)
+    + (parts.breaking || 0) * (learned == null ? BREAKING_BOOST : BREAKING_BOOST_LEARNED);
+}
+async function breakingClusters() {
+  const { rows } = await q(`
+    WITH firsts AS (            -- when each outlet first published each story
+      SELECT cluster_id, publisher, min(published_at) AS t FROM articles
+      WHERE published_at > now() - interval '${BREAKING_FOR_H + 1} hours' GROUP BY 1, 2),
+    bursts AS (
+      SELECT f1.cluster_id, f1.t, count(DISTINCT f2.publisher) AS outlets
+      FROM firsts f1 JOIN firsts f2 ON f2.cluster_id = f1.cluster_id AND f2.t BETWEEN f1.t AND f1.t + interval '${BREAKING_WINDOW_MIN} minutes'
+      GROUP BY 1, 2)
+    SELECT DISTINCT cluster_id FROM bursts WHERE outlets >= $1 AND t > now() - interval '${BREAKING_FOR_H} hours'`, [BREAKING_OUTLETS]);
+  return new Set(rows.map((r) => String(r.cluster_id)));
 }
 const rescore = (r) => { r.score = score(r.parts); };
 
@@ -86,6 +106,7 @@ async function buildFeed(user, tzMin) {
   // shared) in the last 14 days, weighted by how much. A single averaged vector sits *between* two
   // interests (cricket + AI) and matches neither; the nearest centroid matches each.
   const cents = await interestCentroids(user.id);
+  const breaking = await breakingClusters();
   // Saved searches ("Sooryavanshi", "Delhi air"): stories that match get a boost and say why.
   const { rows: saved } = await q(`SELECT query, vec::text AS v FROM saved_searches WHERE user_id = $1 ORDER BY created_at`, [user.id]);
   const savedWords = saved.map((x) => terms(x.query).map(wordPattern));
@@ -165,6 +186,7 @@ async function buildFeed(user, tzMin) {
       readAlready: 0,                // filled in by pass 2 for the shortlist
     };
     r.parts = parts;
+    if (breaking.has(String(r.cluster_id))) parts.breaking = 1;
     savedMatch(r);
     rescore(r);
   }
@@ -272,7 +294,7 @@ async function buildFeed(user, tzMin) {
 function reason(r, followed) {
   if (r.explore) return 'Something new for you';
   if (r.parts.saved >= 0.5 && r.savedQuery) return `Matches your search “${r.savedQuery}”`;
-  const best = Object.entries(r.parts).filter(([k]) => !['seen', 'fresh', 'readAlready', 'saved'].includes(k)).sort((a, b) => b[1] - a[1])[0];
+  const best = Object.entries(r.parts).filter(([k]) => !['seen', 'fresh', 'readAlready', 'saved', 'breaking'].includes(k)).sort((a, b) => b[1] - a[1])[0];
   const topic = topicLabel[r.topics[0]] || r.topics[0];
   const followedTopic = topicLabel[r.topics.find((t) => followed.has(t))] || topic;
   switch (best?.[0]) {
@@ -292,7 +314,8 @@ function present(r, day, dayLabelText, followed) {
     score: +r.score.toFixed(3),
     // Feature snapshot the card was ranked with; the client echoes it back on impressions so the
     // learned ranker trains on exactly what was served.
-    f: Object.fromEntries(Object.entries(r.parts).filter(([k]) => k !== 'saved').map(([k, v]) => [k, +v.toFixed(4)])),
+    breaking: !!r.parts.breaking,
+    f: Object.fromEntries(Object.entries(r.parts).filter(([k]) => !LIFTS.has(k)).map(([k, v]) => [k, +v.toFixed(4)])),
   };
 }
 

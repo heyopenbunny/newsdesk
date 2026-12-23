@@ -498,7 +498,7 @@ function card(item, lead) {
     lead
       ? h('a', { class: 'card-link', href: url, target: '_blank', rel: 'noopener noreferrer', onclick: onClick, onpointerdown: warmUp, onpointerenter: hoverIntent, onpointerleave: () => clearTimeout(hoverTimer) },
           h('div', { class: 'img-wrap' }, image,
-            h('div', { class: 'overlay' }, h('span', { class: 'pub', text: item.publisher }), when())),
+            h('div', { class: 'overlay' }, item.breaking ? h('span', { class: 'breaking', text: 'Breaking' }) : null, h('span', { class: 'pub', text: item.publisher }), when())),
           h('div', { class: 'body' }, title, usefulSummary(item) ? h('p', { class: 'summary', lang: item.lang, text: item.summary }) : null))
       : h('a', { class: 'card-link', href: url, target: '_blank', rel: 'noopener noreferrer', onclick: onClick, onpointerdown: warmUp, onpointerenter: hoverIntent, onpointerleave: () => clearTimeout(hoverTimer) },
           h('div', { class: 'text' }, title),
@@ -506,7 +506,7 @@ function card(item, lead) {
     h('div', { class: 'foot' },
       // Row cards: the headline leads; source and time sit quietly down here (the lead card shows
       // them on its photo).
-      lead ? h('span', { class: 'src' }) : h('span', { class: 'src' }, h('span', { class: 'pub', text: item.publisher }), when()),
+      lead ? h('span', { class: 'src' }) : h('span', { class: 'src' }, item.breaking ? h('span', { class: 'breaking', text: 'Breaking' }) : null, h('span', { class: 'pub', text: item.publisher }), when()),
       // Why it's here lives in the ⋯ sheet. Only "something new" gets a mark.
       explore ? h('span', { class: 'reason explore', 'aria-label': item.reason }, svg(ICON.spark, 12)) : null,
       h('div', { class: 'actions' }, likeBtn,
