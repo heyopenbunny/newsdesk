@@ -152,3 +152,23 @@ CREATE INDEX IF NOT EXISTS articles_image_unchecked_idx ON articles (id) WHERE i
 
 -- Article pages checked for a share picture (feeds without photos).
 ALTER TABLE articles ADD COLUMN IF NOT EXISTS page_checked boolean NOT NULL DEFAULT false;
+
+-- Saved searches: a person, place or subject the user follows by query ("Sooryavanshi", "Delhi
+-- air"). Matching stories get a boost in the feed. vec = e5 "query:" embedding of the text.
+CREATE TABLE IF NOT EXISTS saved_searches (
+  id         bigserial PRIMARY KEY,
+  user_id    uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  query      text NOT NULL,
+  vec        vector(384) NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (user_id, query)
+);
+
+-- Calm mode: per-story "distressing" score (src/calm.mjs) and the user's switch.
+ALTER TABLE articles ADD COLUMN IF NOT EXISTS distress real;
+CREATE INDEX IF NOT EXISTS articles_distress_todo_idx ON articles (id) WHERE distress IS NULL AND embedding IS NOT NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS calm boolean NOT NULL DEFAULT false;
+
+-- Interest discovery: when the last suggestion was shown, and topics answered "not now" (topic → time).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS suggested_at timestamptz;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS suggest_declined jsonb NOT NULL DEFAULT '{}';

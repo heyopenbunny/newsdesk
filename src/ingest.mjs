@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import pLimit from 'p-limit';
 import { q, migrate, toSql, pool } from './db.mjs';
 import { fetchText, parseFeed, pagePhoto } from './feed-parse.mjs';
+import { distressScore } from './calm.mjs';
+import { asArr } from './vec.mjs';
 import { embed } from './embed.mjs';
 import { topicsFor } from './topics.mjs';
 import { articleLang } from './languages.mjs';
@@ -108,8 +110,9 @@ export async function embedPending(batch = 32) {
          WHERE embedding IS NOT NULL AND published_at > now() - interval '3 days' AND id <> $2
          ORDER BY embedding <=> $1 LIMIT 1`, [toSql(v), rows[i].id]);
       const hit = near.rows[0] && near.rows[0].sim >= SAME_STORY_SIM ? near.rows[0] : null;
-      await q(`UPDATE articles SET embedding=$2, topics=$3, cluster_id=$4 WHERE id=$1`,
-        [rows[i].id, toSql(v), topics, hit ? hit.cluster_id ?? hit.id : rows[i].id]);
+      const distress = await distressScore(v, `${rows[i].title} ${rows[i].summary || ''}`);
+      await q(`UPDATE articles SET embedding=$2, topics=$3, cluster_id=$4, distress=$5 WHERE id=$1`,
+        [rows[i].id, toSql(v), topics, hit ? hit.cluster_id ?? hit.id : rows[i].id, distress]);
     }
     total += rows.length;
     if (total % 320 === 0) log(`  embedded ${total}`);
@@ -207,6 +210,14 @@ export async function fillPagePhotos({ perSite = 40 } = {}) {
   return { checked: [...bySite.values()].reduce((n, l) => n + l.length, 0), found };
 }
 
+// Stories embedded before calm mode existed get their distress score here, a batch per cycle.
+export async function fillDistress(limit = 3000) {
+  const { rows } = await q(`SELECT id, title, summary, embedding::text AS e FROM articles WHERE distress IS NULL AND embedding IS NOT NULL
+                            ORDER BY published_at DESC LIMIT $1`, [limit]);
+  for (const r of rows) await q(`UPDATE articles SET distress = $2 WHERE id = $1`, [r.id, await distressScore(asArr(r.e), `${r.title} ${r.summary || ''}`)]);
+  return rows.length;
+}
+
 export async function cycle() {
   const t = Date.now();
   const f = await fetchAll();
@@ -221,6 +232,8 @@ export async function cycle() {
   })();
   const [e, im] = await Promise.all([embedPending(), photos]);
   if (im) log(`photos checked: ${im}`);
+  const dz = await fillDistress();
+  if (dz) log(`calm-mode scores: ${dz}`);
   await refreshPopularity();
   const p = await prune();
   log(`embedded ${e}, pruned ${p}, cycle ${((Date.now() - t) / 1000).toFixed(0)}s`);

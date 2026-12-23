@@ -4,9 +4,10 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
-import { q, migrate } from './db.mjs';
+import { q, migrate, toSql } from './db.mjs';
 import { applyEvents, loadProfile, resetProfile } from './profile.mjs';
 import { feedPage } from './rank.mjs';
+import { queryVec, terms, searchArticles } from './search.mjs';
 import { probeImageSize, upgradeImageUrl } from './image-size.mjs';
 import { TOPICS, TOPIC_IDS } from './topics.mjs';
 import { LANGUAGES, LANG_IDS } from './languages.mjs';
@@ -43,6 +44,97 @@ app.post('/api/users', async (req) => {
   return { id };
 });
 
+// ───────── search, saved searches, related stories ─────────
+const cleanQuery = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
+const savedSearches = async (userId) => (await q(`SELECT id::text, query FROM saved_searches WHERE user_id=$1 ORDER BY created_at`, [userId])).rows;
+
+app.get('/api/search', async (req, reply) => {
+  const u = await getUser(req.query.user, req);
+  if (!u) return reply.code(404).send({ error: 'unknown user' });
+  const text = cleanQuery(req.query.q);
+  if (text.length < 2) return { items: [], saved: false };
+  const p = await loadProfile(u.id);
+  const items = await searchArticles({ vec: await queryVec(text), words: terms(text), langs: u.langs,
+    hiddenSources: p.hiddenSources, hiddenTopics: p.hiddenTopics, limit: Math.min(Number(req.query.limit) || 30, 60) });
+  const saved = (await savedSearches(u.id)).some((s) => s.query.toLowerCase() === text.toLowerCase());
+  return { items: items.map(({ cluster_id, sim, hits, ...it }) => it), saved };
+});
+
+app.post('/api/users/:id/searches', async (req, reply) => {
+  const u = await getUser(req.params.id, req);
+  if (!u) return reply.code(404).send({ error: 'unknown user' });
+  const text = cleanQuery(req.body?.query);
+  if (text.length < 2) return reply.code(400).send({ error: 'query too short' });
+  if ((await savedSearches(u.id)).length >= 20) return reply.code(400).send({ error: 'at most 20 saved searches' });
+  await q(`INSERT INTO saved_searches (user_id, query, vec) VALUES ($1, $2, $3) ON CONFLICT (user_id, query) DO NOTHING`,
+    [u.id, text, toSql(await queryVec(text))]);
+  return { searches: await savedSearches(u.id) };
+});
+
+app.delete('/api/users/:id/searches/:sid', async (req, reply) => {
+  const u = await getUser(req.params.id, req);
+  if (!u) return reply.code(404).send({ error: 'unknown user' });
+  await q(`DELETE FROM saved_searches WHERE user_id=$1 AND id=$2`, [u.id, req.params.sid]);
+  return { searches: await savedSearches(u.id) };
+});
+
+// "More like this": up to 3 stories close in meaning to one the user just read — but not a
+// rewording of it (same cluster or ≥ 0.92), not already read, in the user's languages, with a photo.
+app.get('/api/related', async (req, reply) => {
+  const u = await getUser(req.query.user, req);
+  if (!u) return reply.code(404).send({ error: 'unknown user' });
+  if (!/^\d+$/.test(String(req.query.id))) return reply.code(400).send({ error: 'bad id' });
+  const p = await loadProfile(u.id);
+  const { rows } = await q(`
+    WITH src AS (SELECT embedding, cluster_id FROM articles WHERE id = $1)
+    SELECT * FROM (
+      SELECT DISTINCT ON (a.cluster_id) a.id::text, a.url, a.title, a.summary, a.image, a.publisher, a.lang, a.topics,
+             a.published_at AS "publishedAt", 1 - (a.embedding <=> src.embedding) AS sim
+      FROM articles a, src
+      WHERE a.published_at > now() - interval '3 days' AND a.embedding IS NOT NULL AND a.cluster_id <> src.cluster_id
+        AND a.image IS NOT NULL AND (a.image_w IS NULL OR (a.image_w >= 300 AND a.image_h >= 170))
+        AND a.lang = ANY($2) AND NOT (a.publisher = ANY($3)) AND NOT (a.topics && $4)
+        AND NOT EXISTS (SELECT 1 FROM events e WHERE e.user_id = $5 AND e.article_id = a.id AND e.type IN ('click', 'dwell', 'dislike'))
+      ORDER BY a.cluster_id, a.embedding <=> src.embedding
+    ) x WHERE x.sim BETWEEN $6 AND $7 ORDER BY x.sim DESC LIMIT 3`,
+    [req.query.id, u.langs, p.hiddenSources, p.hiddenTopics, u.id, RELATED_MIN, RELATED_MAX]);
+  return { items: rows.map(({ sim, ...it }) => it) };
+});
+const RELATED_MIN = 0.86, RELATED_MAX = 0.91;   // related, not the same story reworded (0.84–0.86 was mostly loose: 'grants to newlyweds' for a court ruling)
+
+// ───────── interest discovery ─────────
+// "You've read 6 F1 stories this week — follow F1?" At most one suggestion a week; a topic answered
+// "not now" isn't suggested again for 30 days; hidden and followed topics never are.
+const SUGGEST_MIN_READS = 5, SUGGEST_EVERY_DAYS = 7, SUGGEST_DECLINE_DAYS = 30;
+app.get('/api/users/:id/suggestion', async (req, reply) => {
+  const u = await getUser(req.params.id, req);
+  if (!u) return reply.code(404).send({ error: 'unknown user' });
+  if (u.suggested_at && Date.now() - new Date(u.suggested_at) < SUGGEST_EVERY_DAYS * 864e5) return { suggestion: null };
+  const p = await loadProfile(u.id);
+  const declined = u.suggest_declined || {};
+  const { rows } = await q(`
+    SELECT a.topics[1] AS topic, count(DISTINCT a.id)::int AS reads
+    FROM events e JOIN articles a ON a.id = e.article_id
+    WHERE e.user_id = $1 AND e.created_at > now() - interval '7 days'
+      AND ((e.type = 'dwell' AND e.value >= 8) OR e.type IN ('like', 'save', 'share'))
+    GROUP BY 1 HAVING count(DISTINCT a.id) >= $2 ORDER BY 2 DESC`, [u.id, SUGGEST_MIN_READS]);
+  const pick = rows.find((r) => TOPIC_IDS.includes(r.topic) && !u.followed.includes(r.topic) && !p.hiddenTopics.includes(r.topic)
+    && !(declined[r.topic] && Date.now() - new Date(declined[r.topic]) < SUGGEST_DECLINE_DAYS * 864e5));
+  if (!pick) return { suggestion: null };
+  const t = TOPICS.find((x) => x.id === pick.topic);
+  return { suggestion: { topic: pick.topic, label: t.label, reads: pick.reads } };
+});
+// { topic, follow: true|false } — either way the week's suggestion is used up.
+app.post('/api/users/:id/suggestion', async (req, reply) => {
+  const u = await getUser(req.params.id, req);
+  if (!u) return reply.code(404).send({ error: 'unknown user' });
+  const topic = String(req.body?.topic || '');
+  if (!TOPIC_IDS.includes(topic)) return reply.code(400).send({ error: 'unknown topic' });
+  if (req.body?.follow) await q(`UPDATE users SET followed = array_append(array_remove(followed, $2), $2), suggested_at = now() WHERE id = $1`, [u.id, topic]);
+  else await q(`UPDATE users SET suggest_declined = suggest_declined || jsonb_build_object($2::text, now()), suggested_at = now() WHERE id = $1`, [u.id, topic]);
+  return { ok: true };
+});
+
 // Saved stories: articles whose latest save/unsave event is a save, newest first.
 app.get('/api/users/:id/saved', async (req, reply) => {
   const u = await getUser(req.params.id, req);
@@ -63,7 +155,7 @@ app.get('/api/users/:id', async (req, reply) => {
   const p = await loadProfile(u.id);
   const top = (m, n) => Object.entries(m).sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, v]) => ({ key: k, score: +v.toFixed(2) }));
   return {
-    id: u.id, langs: u.langs, followed: u.followed,
+    id: u.id, langs: u.langs, followed: u.followed, calm: !!u.calm, searches: await savedSearches(u.id),
     account: u.google_sub ? { name: u.name, email: u.email, picture: u.picture } : null,
     notify: { enabled: u.notify_enabled, slots: SLOTS, ...(await readiness(u.id)) },
     profile: {
@@ -81,6 +173,7 @@ app.patch('/api/users/:id', async (req, reply) => {
   if (req.body?.langs) await q(`UPDATE users SET langs=$2 WHERE id=$1`, [u.id, cleanLangs(req.body.langs)]);
   if (req.body?.followed) await q(`UPDATE users SET followed=$2 WHERE id=$1`, [u.id, cleanTopics(req.body.followed)]);
   if (typeof req.body?.notify === 'boolean') await q(`UPDATE users SET notify_enabled=$2 WHERE id=$1`, [u.id, req.body.notify]);
+  if (typeof req.body?.calm === 'boolean') await q(`UPDATE users SET calm=$2 WHERE id=$1`, [u.id, req.body.calm]);
   if (req.body?.unhide) await q(`UPDATE user_profiles SET hidden_topics='{}', hidden_sources='{}' WHERE user_id=$1`, [u.id]);
   // Unhide one topic or source: { unhideTopic: 'ai' } / { unhideSource: 'The Hindu' }.
   if (typeof req.body?.unhideTopic === 'string') await q(`UPDATE user_profiles SET hidden_topics = array_remove(hidden_topics, $2) WHERE user_id=$1`, [u.id, req.body.unhideTopic]);

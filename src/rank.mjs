@@ -14,6 +14,8 @@ import { q, toSql } from './db.mjs';
 import { loadProfile, interestCentroids } from './profile.mjs';
 import { TOPICS } from './topics.mjs';
 import { learnedScore } from './ranker-model.mjs';
+import { terms } from './search.mjs';
+import { CALM_THRESHOLD } from './calm.mjs';
 
 const WINDOW_DAYS = 7;
 const PER_DAY = 150;
@@ -56,6 +58,17 @@ function dayLabel(key, todayKey) {
   return new Date(key + 'T00:00:00Z').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'short', timeZone: 'UTC' });
 }
 
+// A saved search is the user saying "I want this": its matches get a fixed lift on top of the score
+// (outside the learned model, which never saw this signal), scaled to whichever scorer is active.
+const SAVED_SIM = 0.84, SAVED_FULL = 0.88;          // e5 query↔passage: 0.84 starts to match, 0.88 clearly
+const SAVED_BOOST = 0.35, SAVED_BOOST_LEARNED = 1.2;
+function score(parts) {
+  const learned = learnedScore(parts);
+  const base = learned ?? Object.entries(parts).reduce((a, [k, v]) => a + (k === 'saved' ? 0 : v), 0);
+  return base + (parts.saved || 0) * (learned == null ? SAVED_BOOST : SAVED_BOOST_LEARNED);
+}
+const rescore = (r) => { r.score = score(r.parts); };
+
 async function buildFeed(user, tzMin) {
   const p = await loadProfile(user.id);
   const conf = Math.min(1, p.eventCount / 30);
@@ -73,6 +86,20 @@ async function buildFeed(user, tzMin) {
   // shared) in the last 14 days, weighted by how much. A single averaged vector sits *between* two
   // interests (cricket + AI) and matches neither; the nearest centroid matches each.
   const cents = await interestCentroids(user.id);
+  // Saved searches ("Sooryavanshi", "Delhi air"): stories that match get a boost and say why.
+  const { rows: saved } = await q(`SELECT query, vec::text AS v FROM saved_searches WHERE user_id = $1 ORDER BY created_at`, [user.id]);
+  const savedWords = saved.map((x) => terms(x.query));
+  // parts.saved in 0..1 (meaning closeness, or all of a search's words in the story → 1), and which
+  // search matched, for the card's reason.
+  const savedMatch = (r) => {
+    let best = 0, which = null;
+    saved.forEach((x, i) => {
+      let m = Math.min(1, Math.max(0, ((r.sim_saved?.[i] ?? 0) - SAVED_SIM) / (SAVED_FULL - SAVED_SIM)));
+      if (r.words_saved?.[i]) m = 1;
+      if (m > best) { best = m; which = x.query; }
+    });
+    r.parts.saved = best; r.savedQuery = which;
+  };
   const maxN = Math.max(1, ...cents.map((c) => c.n));
   // Weight is only a tie-break: e5 similarities live in a narrow band, so scaling them would bury a
   // smaller interest. How much each interest counts is the topic-affinity term's job.
@@ -84,13 +111,22 @@ async function buildFeed(user, tzMin) {
   if (cents.length) params[3] = null;                // the single long vector is only a fallback
   const readsParam = params.pop();                   // pass 2 only
   params.push(centsParam);
+  params.push(saved.length ? JSON.stringify(saved.map((x, i) => ({ v: x.v, w: savedWords[i] }))) : null);
+  params.push(user.calm ? CALM_THRESHOLD : null);     // calm mode: leave distressing stories out
   const { rows } = await q(`
-    WITH cents AS MATERIALIZED (SELECT c.v::vector AS v, c.w FROM json_to_recordset(coalesce($7::json, '[]'::json)) AS c(v text, w float))
+    WITH cents AS MATERIALIZED (SELECT c.v::vector AS v, c.w FROM json_to_recordset(coalesce($7::json, '[]'::json)) AS c(v text, w float)),
+         sq AS MATERIALIZED (SELECT ord, (x->>'v')::vector AS v, x->'w' AS w FROM json_array_elements(coalesce($8::json, '[]'::json)) WITH ORDINALITY AS t(x, ord))
     SELECT a.id, a.publisher, a.lang, a.topics, a.cluster_id, a.published_at, a.popularity,
            CASE WHEN $4::vector IS NULL THEN NULL ELSE 1 - (a.embedding <=> $4::vector) END AS sim_long,
            CASE WHEN $5::vector IS NULL THEN NULL ELSE 1 - (a.embedding <=> $5::vector) END AS sim_sess,
            coalesce(s.impressions, 0) AS impressions, coalesce(s.clicked, false) AS clicked,
-           (SELECT max((1 - (a.embedding <=> c.v)) + 0.005 * c.w) FROM cents c) AS sim_multi
+           (SELECT max((1 - (a.embedding <=> c.v)) + 0.005 * c.w) FROM cents c) AS sim_multi,
+           ARRAY(SELECT 1 - (a.embedding <=> s.v) FROM sq s ORDER BY s.ord) AS sim_saved,
+           -- every word of a saved search in the title or summary (names e5 matches poorly)
+           ARRAY(SELECT json_array_length(s.w) > 0 AND NOT EXISTS (
+                   SELECT 1 FROM json_array_elements_text(s.w) AS t(word)
+                   WHERE NOT (a.title ILIKE '%' || t.word || '%' OR coalesce(a.summary, '') ILIKE '%' || t.word || '%'))
+                 FROM sq s ORDER BY s.ord) AS words_saved
     FROM articles a
     LEFT JOIN (
       SELECT article_id, count(*) FILTER (WHERE type = 'impression') AS impressions, bool_or(type IN ('click','dwell')) AS clicked
@@ -101,7 +137,8 @@ async function buildFeed(user, tzMin) {
       AND (a.image_w IS NULL OR (a.image_w >= 300 AND a.image_h >= 170))   -- …and blurry ones
       AND a.lang = ANY($1)
       AND NOT (a.publisher = ANY($2))
-      AND NOT (a.topics && $3)`, params);
+      AND NOT (a.topics && $3)
+      AND ($9::real IS NULL OR coalesce(a.distress, 0) < $9)`, params);
 
   const candidates = rows.filter((r) => !r.clicked && !readClusters.has(String(r.cluster_id)));
   minmax(candidates, 'sim_long');
@@ -127,10 +164,10 @@ async function buildFeed(user, tzMin) {
       seen: -0.12 * Math.min(r.impressions, 4),
       readAlready: 0,                // filled in by pass 2 for the shortlist
     };
-    r.score = learnedScore(parts) ?? Object.values(parts).reduce((a, b) => a + b, 0);
     r.parts = parts;
+    savedMatch(r);
+    rescore(r);
   }
-  const rescore = (r) => { r.score = learnedScore(r.parts) ?? Object.values(r.parts).reduce((a, b) => a + b, 0); };
 
   // Group by local day, newest day first.
   const todayKey = dayKey(new Date(), tzMin);
@@ -234,7 +271,8 @@ async function buildFeed(user, tzMin) {
 
 function reason(r, followed) {
   if (r.explore) return 'Something new for you';
-  const best = Object.entries(r.parts).filter(([k]) => !['seen', 'fresh', 'readAlready'].includes(k)).sort((a, b) => b[1] - a[1])[0];
+  if (r.parts.saved >= 0.5 && r.savedQuery) return `Matches your search “${r.savedQuery}”`;
+  const best = Object.entries(r.parts).filter(([k]) => !['seen', 'fresh', 'readAlready', 'saved'].includes(k)).sort((a, b) => b[1] - a[1])[0];
   const topic = topicLabel[r.topics[0]] || r.topics[0];
   const followedTopic = topicLabel[r.topics.find((t) => followed.has(t))] || topic;
   switch (best?.[0]) {
@@ -254,7 +292,7 @@ function present(r, day, dayLabelText, followed) {
     score: +r.score.toFixed(3),
     // Feature snapshot the card was ranked with; the client echoes it back on impressions so the
     // learned ranker trains on exactly what was served.
-    f: Object.fromEntries(Object.entries(r.parts).map(([k, v]) => [k, +v.toFixed(4)])),
+    f: Object.fromEntries(Object.entries(r.parts).filter(([k]) => k !== 'saved').map(([k, v]) => [k, +v.toFixed(4)])),
   };
 }
 
