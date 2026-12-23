@@ -464,6 +464,17 @@ async function checkForUpdate(manual = false) {
     if (manual) notify(`Couldn't check for updates: ${e.message}`);
   } finally { update.busy = false; }
 }
+// Start the new version only once this process has gone. app.relaunch() started it while we were
+// still exiting: it saw "already running", handed over to us and quit, leaving no popup at all.
+function restartSelf() {
+  quitting = true;
+  const mode = win.isVisible() ? '--show' : '--hidden';
+  const launcher = (TEST && process.env.NEWSDESK_TEST_LAUNCHER) || LAUNCHER;
+  spawn('/bin/sh', ['-c', `while kill -0 ${process.pid} 2>/dev/null; do sleep 0.2; done; exec ${launcher} ${mode}`],
+    { detached: true, stdio: 'ignore', env: process.env }).unref();
+  app.exit(0);
+}
+
 function installUpdate() {
   if (!update.ready || update.installing) return;
   const { version, file } = update.ready;
@@ -481,9 +492,7 @@ function installUpdate() {
     execFile('/usr/bin/newsdesk', ['stop'], () => {
       spawn('/usr/bin/newsdesk', ['start'], { detached: true, stdio: 'ignore' }).unref();
       try { fs.rmSync(file, { force: true }); } catch {}
-      quitting = true;
-      app.relaunch({ args: process.argv.slice(1).filter((a) => a !== '--hidden').concat(win.isVisible() ? [] : ['--hidden']) });
-      app.exit(0);
+      restartSelf();
     });
   });
 }
@@ -559,6 +568,7 @@ function control(cmd, arg) {
     case 'hideonblur': state.hideOnBlur = arg === 'on'; saveState(); return;
     case 'autostart': setAutostart(arg === 'on'); return;
     case 'update': if (update.ready) installUpdate(); else checkForUpdate(true); return;
+    case 'testrestart': if (TEST) restartSelf(); return;            // the restart step of an update, for tests
     case 'state': return { autostart: autostartOn(), packaged: PACKAGED, version: VERSION, updateReady: update.ready?.version || null, alwaysOnTop: state.alwaysOnTop, hideOnBlur: state.hideOnBlur, visible: win.isVisible(), bounds: win.getBounds(), workArea: screen.getDisplayMatching(win.getBounds()).workArea, savedPos: state.pos || null };
     case 'hello': if (tray) { tray.destroy(); tray = null; } return { ok: true };
     default: return { error: 'unknown command' };
