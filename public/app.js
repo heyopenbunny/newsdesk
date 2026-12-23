@@ -952,6 +952,7 @@ function markSuggestion(i) {
 function pickSuggestion(text) {
   searchInput.value = text;
   hideSuggestions();
+  searchInput.blur();                 // searched: the box steps back (tap it to edit)
   clearTimeout(searchTimer);
   runSearch();
 }
@@ -1076,7 +1077,7 @@ searchInput.addEventListener('keydown', (e) => {
   else if (e.key === 'Enter') {
     e.preventDefault();
     if (open && suggestActive >= 0) pickSuggestion(suggestItems[suggestActive].t);
-    else { hideSuggestions(); clearTimeout(searchTimer); runSearch(); }
+    else { hideSuggestions(); clearTimeout(searchTimer); searchInput.blur(); runSearch(); }
   } else if (e.key === 'Escape') {
     e.preventDefault(); e.stopPropagation();
     if (open) hideSuggestions();                                                    // 1st: dropdown
