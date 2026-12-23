@@ -214,7 +214,12 @@ export async function fillPagePhotos({ perSite = 40 } = {}) {
 export async function fillDistress(limit = 3000) {
   const { rows } = await q(`SELECT id, title, summary, embedding::text AS e FROM articles WHERE distress IS NULL AND embedding IS NOT NULL
                             ORDER BY published_at DESC LIMIT $1`, [limit]);
-  for (const r of rows) await q(`UPDATE articles SET distress = $2 WHERE id = $1`, [r.id, await distressScore(asArr(r.e), `${r.title} ${r.summary || ''}`)]);
+  if (!rows.length) return 0;
+  const scores = [];
+  for (const r of rows) scores.push(await distressScore(asArr(r.e), `${r.title} ${r.summary || ''}`));
+  // one statement per batch (thousands of single UPDATEs were slow on an upgraded install)
+  await q(`UPDATE articles a SET distress = x.d FROM unnest($1::bigint[], $2::real[]) AS x(id, d) WHERE a.id = x.id`,
+    [rows.map((r) => r.id), scores]);
   return rows.length;
 }
 

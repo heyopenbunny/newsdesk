@@ -481,3 +481,5 @@ html { scrollbar-gutter: stable; }
 .stepper-btn { width: 36px; height: 36px; }
 .stepper-btn:disabled { opacity: .35; }
 .notify-times { margin-top: 6px; }
+.breaking-row { align-items: center; justify-content: space-between; margin-top: 4px; }
+.breaking-row .note { margin: 0; }

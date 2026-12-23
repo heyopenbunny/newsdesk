@@ -9,6 +9,7 @@ import { applyEvents, loadProfile, resetProfile } from './profile.mjs';
 import { feedPage } from './rank.mjs';
 import { queryVec, terms, topicFor, searchArticles } from './search.mjs';
 import { suggest, correct, otherScript } from './suggest.mjs';
+import { CALM_THRESHOLD } from './calm.mjs';
 import { probeImageSize, upgradeImageUrl } from './image-size.mjs';
 import { TOPICS, TOPIC_IDS } from './topics.mjs';
 import { LANGUAGES, LANG_IDS } from './languages.mjs';
@@ -58,7 +59,7 @@ app.get('/api/search', async (req, reply) => {
   // Names also match in the other script the user reads (Sooryavanshi ↔ सूर्यवंशी).
   const altsFor = async (ws) => Object.fromEntries(await Promise.all(ws.map(async (w) => [w, await otherScript(w, u.langs)])));
   const run = async (t) => searchArticles({ vec: await queryVec(t), words: terms(t), alts: await altsFor(terms(t)), topic: topicFor(t, TOPICS), langs: u.langs,
-    hiddenSources: p.hiddenSources, hiddenTopics: p.hiddenTopics, limit: Math.min(Number(req.query.limit) || 30, 60) });
+    hiddenSources: p.hiddenSources, hiddenTopics: p.hiddenTopics, limit: Math.min(60, Math.max(1, Math.trunc(Number(req.query.limit)) || 30)) });
   let items = await run(text), correctedFrom = null;
   // A likely misspelling ("sooryavansi", "anthropik": a word no headline uses, a few letters from
   // one that many do): show the corrected search when it finds at least as much.
@@ -117,6 +118,7 @@ app.post('/api/users/:id/searches', async (req, reply) => {
 app.delete('/api/users/:id/searches/:sid', async (req, reply) => {
   const u = await getUser(req.params.id, req);
   if (!u) return reply.code(404).send({ error: 'unknown user' });
+  if (!/^\d{1,18}$/.test(String(req.params.sid))) return reply.code(400).send({ error: 'bad id' });
   await q(`DELETE FROM saved_searches WHERE user_id=$1 AND id=$2`, [u.id, req.params.sid]);
   return { searches: await savedSearches(u.id) };
 });
@@ -126,7 +128,7 @@ app.delete('/api/users/:id/searches/:sid', async (req, reply) => {
 app.get('/api/related', async (req, reply) => {
   const u = await getUser(req.query.user, req);
   if (!u) return reply.code(404).send({ error: 'unknown user' });
-  if (!/^\d+$/.test(String(req.query.id))) return reply.code(400).send({ error: 'bad id' });
+  if (!/^\d{1,18}$/.test(String(req.query.id))) return reply.code(400).send({ error: 'bad id' });
   const p = await loadProfile(u.id);
   const { rows } = await q(`
     WITH src AS (SELECT embedding, cluster_id FROM articles WHERE id = $1)
@@ -138,9 +140,10 @@ app.get('/api/related', async (req, reply) => {
         AND a.image IS NOT NULL AND (a.image_w IS NULL OR (a.image_w >= 300 AND a.image_h >= 170))
         AND a.lang = ANY($2) AND NOT (a.publisher = ANY($3)) AND NOT (a.topics && $4)
         AND NOT EXISTS (SELECT 1 FROM events e WHERE e.user_id = $5 AND e.article_id = a.id AND e.type IN ('click', 'dwell', 'dislike'))
+        AND ($8::real IS NULL OR coalesce(a.distress, 0) < $8)          -- calm mode
       ORDER BY a.cluster_id, a.embedding <=> src.embedding
     ) x WHERE x.sim BETWEEN $6 AND $7 ORDER BY x.sim DESC LIMIT 3`,
-    [req.query.id, u.langs, p.hiddenSources, p.hiddenTopics, u.id, RELATED_MIN, RELATED_MAX]);
+    [req.query.id, u.langs, p.hiddenSources, p.hiddenTopics, u.id, RELATED_MIN, RELATED_MAX, u.calm ? CALM_THRESHOLD : null]);
   return { items: rows.map(({ sim, ...it }) => it) };
 });
 const RELATED_MIN = 0.86, RELATED_MAX = 0.91;   // related, not the same story reworded (0.84–0.86 was mostly loose: 'grants to newlyweds' for a court ruling)
@@ -165,6 +168,8 @@ app.get('/api/users/:id/suggestion', async (req, reply) => {
     && !(declined[r.topic] && Date.now() - new Date(declined[r.topic]) < SUGGEST_DECLINE_DAYS * 864e5));
   if (!pick) return { suggestion: null };
   const t = TOPICS.find((x) => x.id === pick.topic);
+  // Offered = used for the week, even if the card is just ignored (it came back on every load).
+  await q(`UPDATE users SET suggested_at = now() WHERE id = $1`, [u.id]);
   return { suggestion: { topic: pick.topic, label: t.label, reads: pick.reads } };
 });
 // { topic, follow: true|false } — either way the week's suggestion is used up.
@@ -200,7 +205,7 @@ app.get('/api/users/:id', async (req, reply) => {
   return {
     id: u.id, langs: u.langs, followed: u.followed, calm: !!u.calm, searches: await savedSearches(u.id),
     account: u.google_sub ? { name: u.name, email: u.email, picture: u.picture } : null,
-    notify: { enabled: u.notify_enabled, perDay: u.notify_max, min: MIN_PER_DAY, max: MAX_PER_DAY_CHOICE, slots: slotsFor(u.notify_max), ...(await readiness(u.id)) },
+    notify: { enabled: u.notify_enabled, breaking: u.breaking_alerts !== false, perDay: u.notify_max, min: MIN_PER_DAY, max: MAX_PER_DAY_CHOICE, slots: slotsFor(u.notify_max), ...(await readiness(u.id)) },
     profile: {
       events: p.eventCount,
       topTopics: top(p.topicAff, TOPICS.length).map((t) => ({ ...t, label: TOPICS.find((x) => x.id === t.key)?.label || t.key })),
@@ -216,6 +221,7 @@ app.patch('/api/users/:id', async (req, reply) => {
   if (req.body?.langs) await q(`UPDATE users SET langs=$2 WHERE id=$1`, [u.id, cleanLangs(req.body.langs)]);
   if (req.body?.followed) await q(`UPDATE users SET followed=$2 WHERE id=$1`, [u.id, cleanTopics(req.body.followed)]);
   if (typeof req.body?.notify === 'boolean') await q(`UPDATE users SET notify_enabled=$2 WHERE id=$1`, [u.id, req.body.notify]);
+  if (typeof req.body?.breakingAlerts === 'boolean') await q(`UPDATE users SET breaking_alerts=$2 WHERE id=$1`, [u.id, req.body.breakingAlerts]);
   if (Number.isInteger(req.body?.notifyPerDay)) await q(`UPDATE users SET notify_max=$2 WHERE id=$1`, [u.id, Math.min(MAX_PER_DAY_CHOICE, Math.max(MIN_PER_DAY, req.body.notifyPerDay))]);
   if (typeof req.body?.calm === 'boolean') await q(`UPDATE users SET calm=$2 WHERE id=$1`, [u.id, req.body.calm]);
   if (req.body?.unhide) await q(`UPDATE user_profiles SET hidden_topics='{}', hidden_sources='{}' WHERE user_id=$1`, [u.id]);

@@ -14,7 +14,7 @@ import { q, toSql } from './db.mjs';
 import { loadProfile, interestCentroids } from './profile.mjs';
 import { TOPICS } from './topics.mjs';
 import { learnedScore } from './ranker-model.mjs';
-import { terms, patternsFor } from './search.mjs';
+import { terms, jsWordRegex } from './search.mjs';
 import { otherScript } from './suggest.mjs';
 import { CALM_THRESHOLD } from './calm.mjs';
 
@@ -61,7 +61,7 @@ function dayLabel(key, todayKey) {
 
 // A saved search is the user saying "I want this": its matches get a fixed lift on top of the score
 // (outside the learned model, which never saw this signal), scaled to whichever scorer is active.
-const SAVED_SIM = 0.84, SAVED_FULL = 0.88;          // e5 query↔passage: 0.84 starts to match, 0.88 clearly
+const SAVED_SIM = 0.84, SAVED_FULL = 0.88, SAVED_WORDS_MIN_SIM = 0.80;
 const SAVED_BOOST = 0.35, SAVED_BOOST_LEARNED = 1.2;
 // Breaking: a story that 7+ different outlets published within one hour, for 6 hours after it broke.
 // Backtested on 30 h of stored news: ~3 a day, all big (Clint Eastwood's death: 15 outlets in an
@@ -116,7 +116,11 @@ async function buildFeed(user, tzMin) {
   const savedWords = await Promise.all(saved.map(async (x) => {
     const ws = terms(x.query);
     const alts = Object.fromEntries(await Promise.all(ws.map(async (w) => [w, await otherScript(w, user.langs)])));
-    return patternsFor(ws, alts);
+    // One JavaScript RegExp per word (any of its spellings), checked in the server process on the
+    // stories already close to the search — not in Postgres, where ~100 patterns for 20 searches
+    // overflowed its 32-pattern cache (seconds per feed), and one "all words" lookahead pattern per
+    // search was far worse (minutes).
+    return ws.map((w) => jsWordRegex([w, ...(alts[w] || [])]));
   }));
   // parts.saved in 0..1 (meaning closeness, or all of a search's words in the story → 1), and which
   // search matched, for the card's reason.
@@ -140,22 +144,17 @@ async function buildFeed(user, tzMin) {
   if (cents.length) params[3] = null;                // the single long vector is only a fallback
   const readsParam = params.pop();                   // pass 2 only
   params.push(centsParam);
-  params.push(saved.length ? JSON.stringify(saved.map((x, i) => ({ v: x.v, w: savedWords[i] }))) : null);
+  params.push(saved.length ? JSON.stringify(saved.map((x) => ({ v: x.v }))) : null);
   params.push(user.calm ? CALM_THRESHOLD : null);     // calm mode: leave distressing stories out
   const { rows } = await q(`
     WITH cents AS MATERIALIZED (SELECT c.v::vector AS v, c.w FROM json_to_recordset(coalesce($7::json, '[]'::json)) AS c(v text, w float)),
-         sq AS MATERIALIZED (SELECT ord, (x->>'v')::vector AS v, x->'w' AS w FROM json_array_elements(coalesce($8::json, '[]'::json)) WITH ORDINALITY AS t(x, ord))
+         sq AS MATERIALIZED (SELECT ord, (x->>'v')::vector AS v FROM json_array_elements(coalesce($8::json, '[]'::json)) WITH ORDINALITY AS t(x, ord))
     SELECT a.id, a.publisher, a.lang, a.topics, a.cluster_id, a.published_at, a.popularity,
            CASE WHEN $4::vector IS NULL THEN NULL ELSE 1 - (a.embedding <=> $4::vector) END AS sim_long,
            CASE WHEN $5::vector IS NULL THEN NULL ELSE 1 - (a.embedding <=> $5::vector) END AS sim_sess,
            coalesce(s.impressions, 0) AS impressions, coalesce(s.clicked, false) AS clicked,
            (SELECT max((1 - (a.embedding <=> c.v)) + 0.005 * c.w) FROM cents c) AS sim_multi,
-           ARRAY(SELECT 1 - (a.embedding <=> s.v) FROM sq s ORDER BY s.ord) AS sim_saved,
-           -- every word of a saved search in the title or summary (names e5 matches poorly)
-           ARRAY(SELECT json_array_length(s.w) > 0 AND NOT EXISTS (
-                   SELECT 1 FROM json_array_elements_text(s.w) AS t(word)
-                   WHERE NOT (translate(a.title, '.', '') ~* t.word OR translate(coalesce(a.summary, ''), '.', '') ~* t.word))
-                 FROM sq s ORDER BY s.ord) AS words_saved
+           ARRAY(SELECT 1 - (a.embedding <=> s.v) FROM sq s ORDER BY s.ord) AS sim_saved
     FROM articles a
     LEFT JOIN (
       SELECT article_id, count(*) FILTER (WHERE type = 'impression') AS impressions, bool_or(type IN ('click','dwell')) AS clicked
@@ -170,6 +169,19 @@ async function buildFeed(user, tzMin) {
       AND ($9::real IS NULL OR coalesce(a.distress, 0) < $9)`, params);
 
   const candidates = rows.filter((r) => !r.clicked && !readClusters.has(String(r.cluster_id)));
+  // Saved searches, words: names embed poorly ("Sooryavanshi" stories sit at 0.83–0.87), so a story
+  // close to a search (≥ 0.80) that contains all of its words counts as a full match.
+  if (saved.length) {
+    const near = candidates.filter((r) => r.sim_saved.some((x) => x >= SAVED_WORDS_MIN_SIM));
+    if (near.length) {
+      const { rows: texts } = await q(`SELECT id, title, summary FROM articles WHERE id = ANY($1)`, [near.map((r) => r.id)]);
+      const text = new Map(texts.map((t) => [String(t.id), `${t.title} ${t.summary || ''}`.replace(/\./g, '')]));
+      for (const r of near) {
+        const t = text.get(String(r.id)) || '';
+        r.words_saved = savedWords.map((res, i) => r.sim_saved[i] >= SAVED_WORDS_MIN_SIM && res.length > 0 && res.every((re) => re.test(t)));
+      }
+    }
+  }
   minmax(candidates, 'sim_long');
   minmax(candidates, 'sim_multi');
   const multi = cents.length > 0;

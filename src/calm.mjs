@@ -28,10 +28,14 @@ const SERIOUS = {
 // accidents. Hindi scores run softer (a knife murder at 0.012), so explicit violence words also
 // count unless the model clearly disagrees. Plain "dies"/"निधन" isn't one: obituaries stay.
 export const CALM_THRESHOLD = 0.02;
+// Hindi words need edges too: "रेप" is inside "रेपो" (repo rate), "दी जान" inside "दी जानकारी" ("gave
+// information"). Indic letters and vowel signs aren't \w, so the edges are written out.
+const HINDI_VIOLENT = ['हत्या', 'मार डाला', 'मारकर', 'गोदकर', 'दुष्कर्म', 'बलात्कार', 'रेप', 'आत्महत्या', 'सुसाइड', 'दी जान', 'जान दे दी',
+  'शव', 'लाश', 'दर्दनाक मौत', 'हादसे में मौत', 'मौत हो गई', 'गोली मार', 'जिंदा जला'];
 const VIOLENT = new RegExp([
   String.raw`\b(deadly|fatal(?:ly)?|killed|kills|killing|murder(?:ed|s)?|stabbed|shot dead|gunned down|raped?|sexual(?:ly)? assault(?:ed)?|suicide|massacre|beheaded|lynched|bodies (?:found|recovered)|death toll|burnt alive|charred)\b`,
-  String.raw`हत्या|मार डाला|मारकर|गोदकर|दुष्कर्म|बलात्कार|रेप|आत्महत्या|सुसाइड|दी जान|जान दे दी|शव|लाश|दर्दनाक मौत|हादसे में मौत|मौत हो गई|गोली मार|जिंदा जला`,
-].join('|'), 'i');
+  `(?<![\\p{L}\\p{M}])(?:${HINDI_VIOLENT.join('|')})(?![\\p{L}\\p{M}])`,
+].join('|'), 'iu');
 
 let protos;
 async function prototypes() {

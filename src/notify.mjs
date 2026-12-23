@@ -32,6 +32,12 @@ export function slotsFor(n = DEFAULT_PER_DAY) {
 }
 // A slot can fire for 90 min (less when they're close together); notifications stay ≥ 3 h apart
 // at 4 a day or fewer, closer when the user asked for more — never under 1 h.
+// Notifications already sent on the user's current local day (a breaking alert at 15:00 mustn't take
+// tomorrow's 08:00).
+const sentToday = (recent, tzMin, now) => {
+  const day = (t) => new Date(new Date(t).getTime() + tzMin * 60e3).toISOString().slice(0, 10);
+  return recent.filter((r) => day(r.created_at) === day(now)).length;
+};
 const spacingMin = (n) => (clampPerDay(n) > 1 ? (DAY_END - DAY_START) / (clampPerDay(n) - 1) : 24 * 60);
 const slotWindowMin = (n) => Math.min(90, spacingMin(n) - 15);
 const minGapH = (n) => Math.max(1, Math.min(3, (spacingMin(n) - 30) / 60));
@@ -103,7 +109,7 @@ export async function considerUser(user, { now = new Date(), force = false, dryR
   const { rows: recent } = await q(`SELECT slot, created_at, opened_at FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 10`, [user.id]);
   if (recent.some((r) => r.slot === slot)) return { skip: 'slot already used' };
   if (!force && recent[0] && now - recent[0].created_at < minGapH(perDay) * 36e5) return { skip: 'too soon after the last one' };
-  if (!force && recent.filter((r) => now - r.created_at < 864e5).length >= perDay) return { skip: 'daily limit reached' };
+  if (!force && sentToday(recent, user.tz, now) >= perDay) return { skip: 'daily limit reached' };
 
   // Consecutive ignored notifications (old enough to judge) raise the bar, then pause.
   let misses = 0;
@@ -170,8 +176,11 @@ export async function considerUser(user, { now = new Date(), force = false, dryR
       AND NOT (a.topics && $6) AND NOT (a.publisher = ANY($7)) AND NOT (a.publisher = ANY($8))
       AND a.id NOT IN (SELECT article_id FROM seen)
       AND a.id NOT IN (SELECT id FROM notified WHERE id IS NOT NULL)
-      AND a.cluster_id NOT IN (SELECT cluster_id FROM readc)`,
-    [user.id, centsJson, FRESH_H, user.langs, strongTopics, p.hiddenTopics, p.hiddenSources, badSources]);
+      -- one notification per story: not another outlet's version of one already sent (breaking too)
+      AND a.cluster_id NOT IN (SELECT b.cluster_id FROM notified n JOIN articles b ON b.id = n.id)
+      AND a.cluster_id NOT IN (SELECT cluster_id FROM readc)
+      AND ($9::real IS NULL OR coalesce(a.distress, 0) < $9)          -- calm mode`,
+    [user.id, centsJson, FRESH_H, user.langs, strongTopics, p.hiddenTopics, p.hiddenSources, badSources, user.calm ? CALM_THRESHOLD : null]);
 
   const passing = cands
     .filter((c) => c.sim >= bar && (c.sim_read ?? 0) < 0.86)
@@ -226,14 +235,18 @@ async function sendPush(n) {
 // than the feed's Breaking label (7). Stored news: one story in a week reached it (Clint Eastwood's
 // death, 15 outlets in an hour). It counts toward the user's daily number and respects: 2 h since the last
 // notification, quiet hours 22:00–07:00 local, the user's languages, hidden topics/sources, calm
-// mode, and the pause after 5 ignored notifications.
+// mode, the pause after 5 ignored notifications, its own on/off switch, and (like the rest) it only
+// starts once the user has read enough to be past the "starts after N reads" point.
 const ALERT_OUTLETS = 10, ALERT_GAP_H = 2, QUIET_FROM = 22, QUIET_TO = 7;
 export async function considerBreaking(user, breaking, { now = new Date(), dryRun = false } = {}) {
   if (!breaking.size) return { skip: 'nothing breaking' };
   const localHour = new Date(now.getTime() + user.tz * 60e3).getUTCHours();
   if (localHour >= QUIET_FROM || localHour < QUIET_TO) return { skip: 'quiet hours' };
   const { rows: recent } = await q(`SELECT article_id, created_at, opened_at, slot FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 10`, [user.id]);
-  if (recent.filter((r) => now - r.created_at < 864e5).length >= clampPerDay(user.notify_max)) return { skip: 'daily limit reached' };
+  if (user.breaking_alerts === false) return { skip: 'breaking alerts off' };
+  const ready = await readiness(user.id);
+  if (ready.reads < ready.needed) return { skip: `not started (${ready.reads}/${ready.needed} reads)` };
+  if (sentToday(recent, user.tz, now) >= clampPerDay(user.notify_max)) return { skip: 'daily limit reached' };
   if (recent[0] && now - recent[0].created_at < ALERT_GAP_H * 36e5) return { skip: 'too soon after the last one' };
   let misses = 0;
   for (const r of recent) { if (r.opened_at) break; if (now - r.created_at > MISS_AFTER_H * 36e5) misses++; }
@@ -248,7 +261,7 @@ export async function considerBreaking(user, breaking, { now = new Date(), dryRu
     WHERE a.cluster_id = ANY($1::bigint[]) AND a.lang = ANY($2) AND a.image IS NOT NULL
       AND NOT (a.topics && $3) AND NOT (a.publisher = ANY($4))
       AND ($5::real IS NULL OR coalesce(a.distress, 0) < $5)
-      AND NOT EXISTS (SELECT 1 FROM notifications n JOIN articles b ON b.id = n.article_id WHERE n.user_id = $6 AND b.cluster_id = a.cluster_id)
+      AND NOT EXISTS (SELECT 1 FROM notifications n JOIN articles b ON b.id = ANY(n.article_id || n.extra_ids) WHERE n.user_id = $6 AND b.cluster_id = a.cluster_id)
       AND NOT EXISTS (SELECT 1 FROM events e JOIN articles b ON b.id = e.article_id WHERE e.user_id = $6 AND b.cluster_id = a.cluster_id AND e.type IN ('click', 'dwell'))
     ORDER BY a.cluster_id, a.published_at`,
     [clusters, user.langs, p.hiddenTopics, p.hiddenSources, user.calm ? CALM_THRESHOLD : null, user.id]);
@@ -270,7 +283,7 @@ export async function considerBreaking(user, breaking, { now = new Date(), dryRu
 
 // Called from the ingest loop after each fetch: everyone whose slot is open, then breaking alerts.
 export async function runNotifications({ now = new Date() } = {}) {
-  const { rows: users } = await q(`SELECT id, tz, langs, calm, notify_max FROM users WHERE notify_enabled`);
+  const { rows: users } = await q(`SELECT id, tz, langs, calm, notify_max, breaking_alerts FROM users WHERE notify_enabled`);
   const breaking = await breakingNow(ALERT_OUTLETS);
   let sent = 0;
   for (const u of users) {

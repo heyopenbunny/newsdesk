@@ -173,5 +173,9 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS calm boolean NOT NULL DEFAULT false;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS suggested_at timestamptz;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS suggest_declined jsonb NOT NULL DEFAULT '{}';
 
--- How many notifications a user wants a day (1–10, default 5); their times spread over the day.
-ALTER TABLE users ADD COLUMN IF NOT EXISTS notify_max int NOT NULL DEFAULT 5;
+-- How many notifications a user wants a day (1–10); their times spread over the day. People who
+-- upgrade keep the 4 they had; new users start at 5.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS notify_max int NOT NULL DEFAULT 4;
+ALTER TABLE users ALTER COLUMN notify_max SET DEFAULT 5;
+-- Breaking-news alerts can be switched off on their own.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS breaking_alerts boolean NOT NULL DEFAULT true;

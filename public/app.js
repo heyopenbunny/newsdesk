@@ -472,7 +472,11 @@ function card(item, lead) {
     likeBtn.setAttribute('aria-pressed', String(on));
     likeBtn.classList.toggle('on', on);
     likeBtn.replaceChildren(svg(on ? ICON.heartOn : ICON.heart));
-    if (on) { track('like', item.id); flush(); }
+    if (on) {
+      track('like', item.id); flush();
+      // ♡ reads as "save" to many people: say once what it does.
+      if (!localStorage.getItem('nd.likeHint')) { localStorage.setItem('nd.likeHint', '1'); toast('Liked — you’ll see more like this. To keep a story, use ⋯ → Save.', null, 4500); }
+    }
   });
   const showOutlets = item.outlets > 1 && !/sources/.test(item.reason || '');
   // Time and coverage as small icons (tooltips + screen-reader labels carry the words).
@@ -972,14 +976,14 @@ async function updateSuggestions() {
   };
   const followedRows = suggestItems.filter((s) => s.followed).length;
   suggestBox.replaceChildren(...suggestItems.flatMap((s, i) => [
-    ...(i === 0 && followedRows ? [h('div', { class: 'suggest-head', text: 'Following' })] : []),
+    ...(i === 0 && followedRows ? [h('div', { class: 'suggest-head', text: 'Searches you follow' })] : []),
     ...(i === followedRows && i > 0 ? [h('div', { class: 'suggest-sep' })] : []),
     h('div', {
       class: `suggest-item${s.followed ? ' followed' : ''}`, role: 'option', id: `sg-${i}`, 'aria-selected': 'false',
       onpointerdown: (e) => { e.preventDefault(); pickSuggestion(s.t); },   // before the input loses focus
     }, s.topic ? h('span', { class: 'suggest-emoji', 'aria-hidden': 'true', text: TOPIC_ICON[s.topic.id] || '📰' }) : svg(s.followed ? CHECK : ICON.search, 16),
       h('span', { class: 'suggest-text' }, ...label(s.t)),
-      s.topic ? h('span', { class: 'suggest-tag', text: s.topic.followed ? 'Topic · following' : 'Topic' }) : null),
+      s.topic ? h('span', { class: 'suggest-tag', text: s.topic.followed ? 'Topic · followed' : 'Topic' }) : null),
   ]));
   suggestActive = -1;
   suggestBox.hidden = false;
@@ -1036,7 +1040,7 @@ async function runSearch() {
     draw();
   } else if (r.canFollow) {
     let saved = r.saved;                                       // { id } or null
-    const draw = () => { follow.replaceChildren(svg(saved ? CHECK : ICON.plus, 14), h('span', { text: saved ? 'Following' : 'Follow' })); follow.setAttribute('aria-pressed', String(!!saved)); follow.title = saved ? 'Matching stories rise in your feed — tap to stop' : 'Matching stories will rise in your feed, marked “Matches your search”'; };
+    const draw = () => { follow.replaceChildren(svg(saved ? CHECK : ICON.plus, 14), h('span', { text: saved ? 'Following' : 'Follow' })); follow.setAttribute('aria-pressed', String(!!saved)); follow.title = saved ? 'Matching stories rise in your feed — tap to stop' : 'Matching stories will rise in your feed'; };
     follow.onclick = async () => {
       try {
         if (saved) {
@@ -1151,7 +1155,11 @@ function perDayStepper(n) {
   const change = async (d) => {
     v = Math.min(n.max, Math.max(n.min, v + d)); draw();
     clearTimeout(perDayStepper.t);
-    perDayStepper.t = setTimeout(async () => { await api(`/api/users/${userId}`, { method: 'PATCH', body: { notifyPerDay: v } }); showMe(); }, 500);
+    perDayStepper.t = setTimeout(async () => {
+      try { await api(`/api/users/${userId}`, { method: 'PATCH', body: { notifyPerDay: v } }); }
+      catch { toast("Couldn't save — try again"); }
+      showMe();
+    }, 500);
   };
   const dec = h('button', { class: 'icon-btn stepper-btn', 'aria-label': 'Fewer a day', onclick: () => change(-1) }, svg(`<path ${STROKE} d="M6 12h12"/>`, 18));
   const inc = h('button', { class: 'icon-btn stepper-btn', 'aria-label': 'More a day', onclick: () => change(1) }, svg(ICON.plus, 18));
@@ -1226,7 +1234,13 @@ async function showMe() {
     h('div', { class: 'btn-row' },
       seg(me.notify.enabled ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], async (v) => { await api(`/api/users/${userId}`, { method: 'PATCH', body: { notify: v === 'on' } }); showMe(); }, 'Notifications'),
       me.notify.enabled ? perDayStepper(me.notify) : null),
-    me.notify.enabled ? h('p', { class: 'note notify-times', text: `Around ${me.notify.slots.join(', ')} your time. Big breaking news can come between these, never 22:00–07:00.` }) : null,
+    me.notify.enabled ? h('p', { class: 'note notify-times', text: `Including breaking news. Usually around ${me.notify.slots.join(', ')} your time; never 22:00–07:00.` }) : null,
+    me.notify.enabled ? h('div', { class: 'btn-row breaking-row' },
+      h('span', { class: 'note', text: 'Breaking news alerts' }),
+      seg(me.notify.breaking ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], async (v) => {
+        try { await api(`/api/users/${userId}`, { method: 'PATCH', body: { breakingAlerts: v === 'on' } }); } catch { toast("Couldn't save — try again"); }
+        showMe();
+      }, 'Breaking news alerts')) : null,
     h('div', { class: 'btn-row' },
       me.notify.enabled && pushSupported() && Notification.permission !== 'granted' && !IN_APP
         ? h('button', { class: 'btn', text: 'Also notify me in this browser', onclick: async () => { if (await enablePush()) { toast('Browser notifications on'); showMe(); } } })
@@ -1318,7 +1332,8 @@ function route() {
   document.body.classList.toggle('onboarding', !userId);
   if (!userId) return showOnboarding().catch(() => view.replaceChildren(stateView(ICON.alert, "Couldn't reach Newsdesk", 'Check that it is running, then try again.', [h('button', { class: 'btn', text: 'Try again', onclick: route })])));
   if (location.hash.startsWith('#search')) {                     // old links: open the inline search
-    const initial = decodeURIComponent(location.hash.slice(8));
+    let initial = '';
+    try { initial = decodeURIComponent(location.hash.slice(8)); } catch {}   // a malformed old link
     history.replaceState(null, '', location.pathname); showFeed(); return openSearch(initial);
   }
   if (location.hash === '#saved') return showSaved().catch((e) => { if (e.status === 404) { forget(); route(); } else toast("Couldn't load saved stories"); });

@@ -88,3 +88,12 @@ export async function searchArticles({ vec, words = [], alts = {}, topic = null,
     [toSql(vec), patternsFor(words, alts), String(days), langs, hiddenSources, hiddenTopics, minSim, limit, topic]);
   return rows;
 }
+
+// The same word rule as wordPattern, as a JavaScript RegExp (for checks done in the server process).
+const jsEsc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export function jsWordRegex(spellings) {
+  const one = (t) => (/^[a-z0-9]+$/.test(t)
+    ? `(?<![\\p{L}\\p{N}])${jsEsc(t)}${t.length <= 3 ? '(?![\\p{L}\\p{N}])' : ''}`
+    : `(?<![\\p{L}\\p{M}])${jsEsc(t)}${[...t].length <= 3 ? '(?![\\p{L}\\p{M}])' : ''}`);
+  return new RegExp(spellings.map(one).join('|'), 'iu');
+}
