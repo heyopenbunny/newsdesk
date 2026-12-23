@@ -25,7 +25,7 @@ await app.register(fastifyStatic, { root: path.resolve(new URL('../public', impo
 const getUser = (id, req, bodyToken) => authUser(id, req.headers['x-nd-token'] || bodyToken);
 registerAuthRoutes(app);
 app.get('/login', (_req, reply) => reply.sendFile('login.html'));
-const cleanLangs = (l) => { const v = (Array.isArray(l) ? l : []).filter((x) => LANGS.has(x)); return v.length ? v : ['en', 'hi']; };
+const cleanLangs = (l) => { const v = (Array.isArray(l) ? l : []).filter((x) => LANGS.has(x)); return v.length ? v : ['en']; };
 const cleanTopics = (t) => (Array.isArray(t) ? t : []).filter((x) => TOPIC_IDS.includes(x)).slice(0, 30);
 
 // Languages that actually have feeds, with how many — the app only offers these.

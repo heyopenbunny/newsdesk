@@ -775,13 +775,9 @@ function languageGrid(languages, selected, onChange, { show } = {}) {
   } });
   return h('div', {}, grid, more);
 }
-// First-run default: English plus the browser's other languages we have feeds for; else English + Hindi.
+// First-run default: English only. Other languages are one tap away on the welcome screen.
 function defaultLangs(languages) {
-  const have = new Set(languages.map((l) => l.id));
-  const fromBrowser = (navigator.languages || []).map((x) => x.slice(0, 2).toLowerCase()).filter((x) => have.has(x));
-  // An English-only browser still starts with Hindi too (the app is built for Indian readers first).
-  const extra = fromBrowser.filter((x) => x !== 'en');
-  return new Set((extra.length ? ['en', ...extra] : ['en', 'hi']).filter((x) => have.has(x)));
+  return new Set(languages.some((l) => l.id === 'en') ? ['en'] : [languages[0]?.id].filter(Boolean));
 }
 
 // Topic tile (icon, English + Hindi name, tick). Used by onboarding and the interests page.
