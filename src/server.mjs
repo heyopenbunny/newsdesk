@@ -24,6 +24,16 @@ const EVENT_TYPES = new Set(['impression', 'click', 'dwell', 'like', 'dislike', 
 const LANGS = new Set(LANG_IDS);
 
 const app = Fastify({ logger: { level: 'warn' }, bodyLimit: 256 * 1024 });
+// Only requests addressed to this computer: a web page can point its own name at 127.0.0.1 (DNS
+// rebinding) and would otherwise drive this API from the browser. A public install lists its own
+// host names in NEWSDESK_HOSTS (comma-separated).
+const HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`, `[::1]:${PORT}`,
+  ...String(process.env.NEWSDESK_HOSTS || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean)]);
+app.addHook('onRequest', async (req, reply) => {
+  if (!HOSTS.has(String(req.headers.host || '').toLowerCase())) return reply.code(421).send({ error: 'unknown host' });
+});
+// Adding feeds makes the server fetch addresses visitors type; a public install can turn it off.
+const ADD_FEEDS = !/^(0|off|false|no)$/i.test(process.env.NEWSDESK_ADD_FEEDS || '');
 await migrate();
 await app.register(fastifyStatic, { root: path.resolve(new URL('../public', import.meta.url).pathname) });
 
@@ -36,7 +46,7 @@ const cleanTopics = (t) => (Array.isArray(t) ? t : []).filter((x) => TOPIC_IDS.i
 
 // Languages that actually have feeds, with how many — the app only offers these.
 app.get('/api/languages', async () => {
-  const { rows } = await q(`SELECT lang, count(*)::int AS feeds FROM feeds WHERE active GROUP BY lang`);
+  const { rows } = await q(`SELECT lang, count(*)::int AS feeds FROM feeds WHERE active AND NOT custom GROUP BY lang`);
   const n = Object.fromEntries(rows.map((r) => [r.lang, r.feeds]));
   return LANGUAGES.filter((l) => n[l.id]).map(({ id, name, native }) => ({ id, name, native, feeds: n[id] }));
 });
@@ -144,7 +154,7 @@ app.get('/api/related', async (req, reply) => {
         AND a.lang = ANY($2) AND NOT (a.publisher = ANY($3)) AND NOT (a.topics && $4)
         AND NOT EXISTS (SELECT 1 FROM events e WHERE e.user_id = $5 AND e.article_id = a.id AND e.type IN ('click', 'dwell', 'dislike'))
         AND ($8::real IS NULL OR coalesce(a.distress, 0) < $8)          -- calm mode
-        AND NOT (coalesce(a.feed_id, 0) = ANY($9::int[]))               -- feeds the user switched off
+        AND EXISTS (SELECT 1 FROM article_feeds af WHERE af.article_id = a.id AND NOT (af.feed_id = ANY($9::int[])))   -- a feed carrying it is on
       ORDER BY a.cluster_id, a.embedding <=> src.embedding
     ) x WHERE x.sim BETWEEN $6 AND $7 ORDER BY x.sim DESC LIMIT 3`,
     [req.query.id, u.langs, p.hiddenSources, p.hiddenTopics, u.id, RELATED_MIN, RELATED_MAX, u.calm ? CALM_THRESHOLD : null, await offFeedIds(u.id)]);
@@ -277,8 +287,11 @@ app.put('/api/users/:id/feeds/:feed', async (req, reply) => {
 // Adding a feed fetches an address the user typed: one check at a time per user, and every fetch
 // goes through the guard in safe-fetch.mjs (no addresses on this computer or the local network).
 const feedChecks = new Set();
+const MAX_CHECKS = 4;                    // all users together
 async function oneAtATime(userId, reply, fn) {
+  if (!ADD_FEEDS) return reply.code(403).send({ error: 'Adding feeds is switched off on this Newsdesk.' });
   if (feedChecks.has(userId)) return reply.code(429).send({ error: 'Still checking the last address — try again in a moment.' });
+  if (feedChecks.size >= MAX_CHECKS) return reply.code(429).send({ error: 'Newsdesk is busy checking other addresses — try again in a moment.' });
   feedChecks.add(userId);
   try { return await fn(); }
   catch (e) {

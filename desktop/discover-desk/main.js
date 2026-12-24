@@ -573,7 +573,9 @@ async function pollNotifications() {
     if (!res.ok) return;
     for (const n of await res.json()) {
       if (!Notification.isSupported()) break;
-      const note = new Notification({ title: n.title, body: n.body, icon: path.join(__dirname, 'icon.png'), urgency: 'normal' });
+      // Some Linux notification servers read the body as markup: show feed text as plain text.
+      const plain = (t) => String(t || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const note = new Notification({ title: n.title, body: plain(n.body), icon: path.join(__dirname, 'icon.png'), urgency: 'normal' });
       note.on('click', () => {
         fetch(`${HOME_ORIGIN}/api/notifications/${n.id}/opened`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ack: n.ack }) }).catch(() => {});
         show();

@@ -97,17 +97,20 @@ by several outlets is one card.
 - **Your interests page** — see what it learned, change languages, unhide things, or reset everything.
 
 **Advanced settings** (*Your interests → Advanced settings*)
-- **Publishers** — five steps for any outlet: *Hide*, *Less*, *Normal*, *More*, *Top*. On a real
+- **Sources** — five steps for any outlet: *Hide*, *Less*, *Normal*, *More*, *Top*. On a real
   feed, *More* took an outlet from 0–2 stories in the top 50 to 3–5, *Top* to about 13 (one
   outlet per three cards still applies), *Less* to none. Your choice always beats the learned ranking.
 - **Feeds** — switch any of the 270 feeds off; its stories leave your feed, search and
-  notifications. A feed nobody on the computer has on isn't fetched.
+  notifications, unless another feed you have on also carries them (an outlet's Top and India
+  feeds share many stories). A feed nobody on the computer has on isn't fetched.
 - **Add an RSS feed** — paste a feed or a site's address; Newsdesk finds the feed, shows its name,
-  language, how much it publishes and its latest headlines before you add it, and says when the
-  same stories already come from a feed in the list. It's on for you and listed (off) for others
-  on the computer. Addresses on this computer or the local network are refused (checked after DNS
-  and on every redirect), as are feeds over 5 MB or slower than 15 s; up to 50 per person.
-- **Publisher trust** (*Off · Light · Strong*, coming in a later update) — Newsdesk now keeps a
+  language, how much it publishes and its latest headlines before you add it. A copy of a feed
+  already in the list, or a name an existing source uses, is refused. It's on for you and listed
+  (off, without its address) for others on the computer. Only public addresses: this computer,
+  its networks and the local network are refused — checked after DNS and on every redirect, for
+  the feed, its story pages and photos — so a self-hosted RSS-Bridge won't work yet. Feeds over
+  5 MB or slower than 15 s are skipped; up to 100 stories per fetch, 50 feeds per person.
+- **Source trust** (*Off · Light · Strong*, coming in a later update) — Newsdesk now keeps a
   daily record per outlet: how often it is among the first to report a story that 3+ outlets in
   its language cover, how many of its stories are near-verbatim copies of another outlet's
   earlier one, and how many headlines are sensational. Articles are still deleted after 14 days;
@@ -127,8 +130,10 @@ by several outlets is one card.
 
 **Everywhere you are**
 - **Web app** — phone-first, works on desktop; light, dark or system theme.
-- **Tap the logo to refresh** — the feed keeps your place until the new stories are in, then says
-  how many are new. Drag the desktop popup by its header.
+- **Always fresh** — a feed older than 15 minutes refreshes by itself when you're at the top and
+  not scrolling (also when the popup opens again); further down, a *New stories* button appears
+  instead of the page jumping. The ↻ button (or the logo) refreshes on demand, and ⋮ opens Your
+  interests, Saved stories and Advanced settings. Drag the desktop popup by its header.
 - **Share** any story: copy link, WhatsApp, Telegram, X or email.
 - **Desktop popup** — a phone-sized window that opens above your panel, with stories in a
   built-in reader: instant preview, ads and trackers blocked (except on sites that wall off ad
@@ -275,6 +280,8 @@ flowchart LR
 | Web port | `PORT` | `4600` |
 | Postgres port | `PGPORT` | `5544` |
 | Google sign-in | `googleClientId` in `$NEWSDESK_DATA/config.json`, or `GOOGLE_CLIENT_ID` | off |
+| Extra host names the server answers to (behind a reverse proxy) | `NEWSDESK_HOSTS`, comma-separated `host:port` | only `127.0.0.1`, `localhost`, `[::1]` on `PORT` |
+| Adding RSS feeds (turn off on a public install: it fetches addresses visitors type) | `NEWSDESK_ADD_FEEDS=off` | on |
 
 **Google sign-in.** In Google Cloud Console create an OAuth client ID of type *Web application*
 with the authorised JavaScript origin `http://localhost:4600`. Put the ID in `config.json` and

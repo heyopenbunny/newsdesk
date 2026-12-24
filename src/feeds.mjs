@@ -5,6 +5,7 @@ import { safeFetchText, checkUrl, FetchRefused } from './safe-fetch.mjs';
 import { LANG_IDS, LANGUAGES, scriptOf } from './languages.mjs';
 
 export const MAX_ADDED_FEEDS = 50;
+const MAX_ADDED_TOTAL = 300;              // all users together (anonymous users are free to create)
 export const TRUST_HISTORY_DAYS = 30;     // measured trust starts counting after this much history
 export const TRUST_LEVELS = ['off', 'light', 'strong'];
 // Outlet steps. Hide lives in user_profiles.hidden_sources; the others in user_publishers.
@@ -24,8 +25,12 @@ export async function offFeedIds(userId) {
 export async function listFeeds(userId) {
   const { rows } = await q(`
     WITH week AS (SELECT feed_id, count(*)::int AS n FROM articles WHERE published_at > now() - interval '7 days' GROUP BY 1)
-    SELECT f.id, f.publisher, coalesce(f.title, '') AS title, coalesce(f.category, '') AS category, f.lang, f.url, f.custom,
-           coalesce(f.added_by = $1, false) AS mine, f.error_count AS "errorCount", f.last_error AS "lastError", f.last_ok_at AS "lastOkAt",
+    SELECT f.id, f.publisher, coalesce(f.title, '') AS title, coalesce(f.category, '') AS category, f.lang, f.custom,
+           -- an added feed's address can hold a private token: only its adder sees it (and its errors)
+           CASE WHEN NOT f.custom OR f.added_by = $1 THEN f.url END AS url,
+           coalesce(f.custom AND f.added_by = $1, false) AS mine,
+           coalesce(f.custom AND (f.added_by = $1 OR f.added_by IS NULL), false) AS "canRemove",
+           f.error_count AS "errorCount", CASE WHEN NOT f.custom OR f.added_by = $1 THEN f.last_error END AS "lastError", f.last_ok_at AS "lastOkAt",
            f.added_at AS "addedAt", round(coalesce(w.n, 0) / 7.0, 1)::float AS "perDay",
            CASE WHEN f.custom THEN coalesce(uf.enabled, false) ELSE coalesce(uf.enabled, true) END AS on
     FROM feeds f LEFT JOIN week w ON w.feed_id = f.id LEFT JOIN user_feeds uf ON uf.feed_id = f.id AND uf.user_id = $1
@@ -68,13 +73,24 @@ export function outletName(title, host) {
 // A home page instead of a feed: its <link rel="alternate" type="application/rss+xml">.
 function feedLinksIn(html, base) {
   const out = [];
-  for (const m of html.slice(0, 300000).matchAll(/<link\b[^>]*>/gi)) {
+  for (const m of html.slice(0, 300000).matchAll(/<link\b[^>]{0,2000}>/gi)) {
     const tag = m[0];
     if (!/rel=["']?alternate/i.test(tag) || !/type=["']?application\/(rss|atom)\+xml/i.test(tag)) continue;
     const href = /href=(?:"([^"]+)"|'([^']+)'|([^\s"'>]+))/i.exec(tag)?.slice(1).find(Boolean);   // quoted or not
     if (href) { try { out.push(new URL(href.replace(/&amp;/g, '&'), base).href); } catch {} }
   }
   return [...new Set(out)];
+}
+
+// A fetch error in plain words.
+function plainError(msg) {
+  if (/couldn.t find|ENOTFOUND|EAI_AGAIN/i.test(msg)) return "Couldn't find that site. Check the spelling.";
+  if (/HTTP 404|HTTP 410/.test(msg)) return "There's nothing at that address. Try the site's home page instead.";
+  if (/HTTP 40[13]|HTTP 429/.test(msg)) return 'That site refuses automatic readers like Newsdesk. Try its feed address instead of its home page.';
+  if (/within|timeout|abort/i.test(msg)) return "The site didn't answer within 15 seconds. Try again later.";
+  if (/5 MB/.test(msg)) return 'That page or feed is too large (over 5 MB).';
+  if (/certificate|SSL|TLS/i.test(msg)) return "The site's security certificate isn't valid.";
+  return "Couldn't open that address. Try the site's home page.";
 }
 
 // Check an address the user typed: fetch it (safely), find the feed if it's a web page, and describe
@@ -87,14 +103,14 @@ export async function previewFeed(input) {
   checkUrl(raw);
   let res;
   try { res = await safeFetchText(raw); }
-  catch (e) { if (e instanceof FetchRefused) throw e; throw new FetchRefused(`Couldn't open that address (${e.message}).`); }
+  catch (e) { if (e instanceof FetchRefused) throw e; throw new FetchRefused(plainError(e.message)); }
   let parsed = null;
   try { parsed = parseFeed(res.text); } catch {}
   if (!parsed) {
     const links = feedLinksIn(res.text, res.url);
     if (!links.length) throw new FetchRefused('This page has no RSS or Atom feed. Look for an "RSS" link on the site, often at the bottom of its pages.');
     try { res = await safeFetchText(links[0]); parsed = parseFeed(res.text); }
-    catch (e) { if (e instanceof FetchRefused) throw e; throw new FetchRefused(`The site lists a feed, but it couldn't be read (${e.message}).`); }
+    catch (e) { if (e instanceof FetchRefused) throw e; throw new FetchRefused(`The site lists a feed, but it couldn't be read. ${plainError(e.message)}`); }
   }
   if (!parsed.items.length) throw new FetchRefused('That feed has no stories right now.');
   const items = parsed.items;
@@ -123,25 +139,43 @@ export async function previewFeed(input) {
 
 export async function addFeed(userId, { url, lang, title }) {
   const p = await previewFeed(url);                        // checked again here, never trusted from the client
-  if (p.existing) { await setFeedOn(userId, p.existing.id, true); return { id: p.existing.id, existed: true }; }
-  const { rows: [{ n }] } = await q(`SELECT count(*)::int n FROM feeds WHERE custom AND added_by = $1`, [userId]);
+  if (p.existing) { await setFeedOn(userId, p.existing.id, true); return { id: p.existing.id, existed: true, publisher: p.existing.publisher }; }
+  // A copy of a feed already collected adds nothing, and its stories would carry a second name.
+  if (p.sameAs) throw new FetchRefused(`Newsdesk already collects these stories from ${p.sameAs}. Switch ${p.sameAs} on in Feeds instead.`);
+  const { rows: [{ n, total }] } = await q(`SELECT count(*) FILTER (WHERE added_by = $1)::int n, count(*)::int total FROM feeds WHERE custom`, [userId]);
   if (n >= MAX_ADDED_FEEDS) throw new FetchRefused(`You can add up to ${MAX_ADDED_FEEDS} feeds. Remove one first.`);
+  if (total >= MAX_ADDED_TOTAL) throw new FetchRefused('This Newsdesk has as many added feeds as it allows. Remove some first.');
   const name = String(title || '').replace(/[\u0000-\u001f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 60) || p.name;
+  // Everything about a source is keyed by its name (Hide, steps, the daily record), so an added feed
+  // can't take the name of a source already collected: "BBC News" would merge into the real one.
+  const { rows: [clash] } = await q(`SELECT publisher FROM feeds WHERE lower(publisher) = lower($1) AND active LIMIT 1`, [name]);
+  if (clash) throw new FetchRefused(`“${clash.publisher}” is already a source in Newsdesk. Give this feed another name.`);
   const language = LANG_IDS.includes(lang) ? lang : p.lang;
   const { rows: [f] } = await q(`
     INSERT INTO feeds (url, publisher, title, lang, category, active, custom, added_by, added_at)
     VALUES ($1, $2, $3, $4, 'added', true, true, $5, now())
-    -- (a conflict here is a feed that was dropped from the built-in list: it becomes this person's)
-    ON CONFLICT (url) DO UPDATE SET active = true, custom = true, added_by = $5, added_at = now(), publisher = $2, lang = $4 RETURNING id, custom`, [p.url, name, p.title, language, userId]);
+    -- (a conflict here is an inactive feed; only an added one is reused, a retired built-in one isn't)
+    ON CONFLICT (url) DO UPDATE SET active = true, added_by = $5, added_at = now(), publisher = $2, lang = $4 WHERE feeds.custom
+    RETURNING id, custom`, [p.url, name, p.title, language, userId]);
+  if (!f) throw new FetchRefused('This feed was retired from Newsdesk\u2019s list and can\u2019t be added.');
   await setFeedOn(userId, f.id, true);
-  return { id: f.id, existed: false };
+  return { id: f.id, existed: false, publisher: name };
 }
 
-// Only the person who added a feed can remove it; its unsaved stories go with it.
+// Only the person who added a feed can remove it (anyone, once that person is gone). Stories only
+// it carried go with it, unless saved; stories another feed also carries move to that feed.
 export async function removeFeed(userId, feedId) {
-  const { rows: [f] } = await q(`SELECT id FROM feeds WHERE id = $1 AND custom AND added_by = $2`, [feedId, userId]);
+  const { rows: [f] } = await q(`SELECT id FROM feeds WHERE id = $1 AND custom AND (added_by = $2 OR added_by IS NULL)`, [feedId, userId]);
   if (!f) return false;
-  await q(`DELETE FROM articles a WHERE a.feed_id = $1 AND NOT EXISTS (SELECT 1 FROM events e WHERE e.article_id = a.id AND e.type = 'save')`, [feedId]);
+  await q(`DELETE FROM articles a WHERE EXISTS (SELECT 1 FROM article_feeds af WHERE af.article_id = a.id AND af.feed_id = $1)
+           AND NOT EXISTS (SELECT 1 FROM article_feeds af WHERE af.article_id = a.id AND af.feed_id <> $1)
+           AND NOT EXISTS (SELECT 1 FROM events e WHERE e.article_id = a.id AND e.type = 'save')`, [feedId]);
+  await q(`UPDATE articles a SET feed_id = o.feed_id, publisher = o.publisher, category = o.category
+           FROM (SELECT DISTINCT ON (af.article_id) af.article_id, g.id AS feed_id, g.publisher, g.category
+                 FROM article_feeds af JOIN feeds g ON g.id = af.feed_id
+                 WHERE af.feed_id <> $1 AND af.article_id IN (SELECT article_id FROM article_feeds WHERE feed_id = $1)
+                 ORDER BY af.article_id, g.custom, g.id) o
+           WHERE a.feed_id = $1 AND o.article_id = a.id`, [feedId]);
   await q(`DELETE FROM feeds WHERE id = $1`, [feedId]);
   return true;
 }
@@ -193,6 +227,6 @@ export async function advancedSummary(userId) {
        FROM feeds f LEFT JOIN user_feeds uf ON uf.feed_id = f.id AND uf.user_id = $1 WHERE f.active`, [userId]),
     q(`SELECT trust FROM users WHERE id = $1`, [userId]),
   ]);
-  return { trust: TRUST_LEVELS.includes(u?.trust) ? u.trust : 'light', historyDays: d.days, needDays: TRUST_HISTORY_DAYS,
+  return { trust: TRUST_LEVELS.includes(u?.trust) ? u.trust : null, historyDays: d.days, needDays: TRUST_HISTORY_DAYS,
     publishers: p, feeds: f, maxAdded: MAX_ADDED_FEEDS };
 }

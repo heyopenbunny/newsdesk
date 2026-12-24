@@ -61,15 +61,26 @@ export async function fetchFeed(feed) {
     // Per-article language: the feed's, unless the headline is clearly in another script
     // (several Indian feeds mix English and Hindi items). See src/languages.mjs.
     const langOf = (t) => articleLang(t, feed.lang);
-    for (const it of items) {
+    // An added feed is read up to 100 items per fetch (a hostile one could list tens of thousands).
+    for (const it of feed.custom ? items.slice(0, 100) : items) {
       const published = it.publishedAt && it.publishedAt.getTime() > cutoff ? it.publishedAt : it.publishedAt ? null : new Date();
       if (!published) continue;
+      // One row per link; every feed that carries it is noted in article_feeds. A story an added
+      // feed brought in first is taken over by a built-in feed that also carries it, so it shows
+      // under the real outlet for everyone (an added feed is off for everyone but its adder).
       const r = await q(
-        `INSERT INTO articles (feed_id, url, title, summary, image, author, tags, lang, publisher, category, published_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT (url) DO NOTHING`,
+        `WITH ins AS (
+           INSERT INTO articles (feed_id, url, title, summary, image, author, tags, lang, publisher, category, published_at, untrusted)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+           ON CONFLICT (url) DO UPDATE SET feed_id = EXCLUDED.feed_id, publisher = EXCLUDED.publisher, category = EXCLUDED.category
+             WHERE NOT $12 AND articles.feed_id IN (SELECT id FROM feeds WHERE custom)
+           RETURNING id, (xmax = 0) AS inserted),
+         tgt AS (SELECT id FROM ins UNION ALL SELECT id FROM articles WHERE url = $2),
+         link AS (INSERT INTO article_feeds (article_id, feed_id) SELECT DISTINCT id, $1 FROM tgt ON CONFLICT DO NOTHING)
+         SELECT count(*) FILTER (WHERE inserted)::int AS added FROM ins`,
         [feed.id, canonical(it.link), it.title.slice(0, 400), it.summary || null, it.image || null,
-          it.author?.slice(0, 200) || null, it.tags, langOf(it.title), feed.publisher, feed.category, published]);
-      added += r.rowCount;
+          it.author?.slice(0, 200) || null, it.tags, langOf(it.title), feed.publisher, feed.category, published, !!feed.custom]);
+      added += r.rows[0].added;
     }
     await q(`UPDATE feeds SET etag=$2, last_modified=$3, last_fetched_at=now(), last_ok_at=now(), error_count=0, last_error=NULL WHERE id=$1`,
       [feed.id, res.etag || null, res.lastModified || null]);
@@ -199,7 +210,7 @@ export async function dropGenericImages() {
 // newest first, one request per site at a time (1 s apart), at most 40 pages per site per cycle.
 export async function fillPagePhotos({ perSite = 40 } = {}) {
   // Also stories whose feed photo is too small to show (CBS sends 60×60 thumbnails).
-  const { rows } = await q(`SELECT a.id, a.url, coalesce(f.custom, false) AS custom FROM articles a LEFT JOIN feeds f ON f.id = a.feed_id
+  const { rows } = await q(`SELECT a.id, a.url, (a.untrusted OR a.feed_id IS NULL OR coalesce(f.custom, true)) AS custom FROM articles a LEFT JOIN feeds f ON f.id = a.feed_id
                             WHERE (a.image IS NULL OR (a.image_checked AND a.image_w < 300)) AND NOT a.page_checked
                             AND a.published_at > now() - interval '2 days' ORDER BY a.published_at DESC LIMIT 3000`);
   const bySite = new Map();
@@ -255,7 +266,7 @@ export async function cycle() {
   if (dz) log(`calm-mode scores: ${dz}`);
   await refreshPopularity();
   // Sum up settled days per outlet before their articles are pruned (the publisher record).
-  try { const d = await recordPublisherDays(); if (d) log(`publisher record: ${d} day(s) added`); } catch (err) { log('publisher record failed', err.message); }
+  try { const t0 = Date.now(); const d = await recordPublisherDays(); if (d) log(`source record: ${d} day(s) added in ${((Date.now() - t0) / 1000).toFixed(1)}s`); } catch (err) { log('source record failed', err.message); }
   const p = await prune();
   log(`embedded ${e}, pruned ${p}, cycle ${((Date.now() - t) / 1000).toFixed(0)}s`);
   try { const n = await runNotifications(); if (n) log(`notifications sent: ${n}`); } catch (err) { log('notifications failed', err.message); }

@@ -68,7 +68,7 @@ export async function searchArticles({ vec, words = [], alts = {}, topic = null,
       FROM articles a
       WHERE a.published_at > now() - ($3 || ' days')::interval AND a.embedding IS NOT NULL
         AND a.lang = ANY($4) AND NOT (a.publisher = ANY($5)) AND NOT (a.topics && $6)
-        AND NOT (coalesce(a.feed_id, 0) = ANY($10::int[]))
+        AND EXISTS (SELECT 1 FROM article_feeds af WHERE af.article_id = a.id AND NOT (af.feed_id = ANY($10::int[])))
     ), s AS (
       SELECT m.*, cardinality($2::text[]) AS n,
              (m.in_topic OR (cardinality($2::text[]) > 0 AND m.th = cardinality($2::text[]))) AS in_title,

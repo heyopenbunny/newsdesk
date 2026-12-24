@@ -57,6 +57,13 @@ async function accountFor(payload, anonId) {
       try {
         await client.query('BEGIN');
         const moved = await client.query(`UPDATE events SET user_id=$1 WHERE user_id=$2`, [existing.id, anon.id]);
+        // Advanced settings come along: feeds added, feed switches and source steps (the account's
+        // own choice wins where both set the same feed or source).
+        await client.query(`UPDATE feeds SET added_by=$1 WHERE added_by=$2`, [existing.id, anon.id]);
+        await client.query(`INSERT INTO user_feeds (user_id, feed_id, enabled) SELECT $1, feed_id, enabled FROM user_feeds WHERE user_id=$2
+                            ON CONFLICT (user_id, feed_id) DO NOTHING`, [existing.id, anon.id]);
+        await client.query(`INSERT INTO user_publishers (user_id, publisher, position) SELECT $1, publisher, position FROM user_publishers WHERE user_id=$2
+                            ON CONFLICT (user_id, publisher) DO NOTHING`, [existing.id, anon.id]);
         await client.query(`DELETE FROM users WHERE id=$1`, [anon.id]);
         await client.query('COMMIT');
         if (moved.rowCount) await rebuildProfile(existing.id);

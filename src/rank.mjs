@@ -184,7 +184,7 @@ async function buildFeed(user, tzMin) {
       AND NOT (a.publisher = ANY($2))
       AND NOT (a.topics && $3)
       AND ($9::real IS NULL OR coalesce(a.distress, 0) < $9)
-      AND NOT (coalesce(a.feed_id, 0) = ANY($10::int[]))`, params);
+      AND EXISTS (SELECT 1 FROM article_feeds af WHERE af.article_id = a.id AND NOT (af.feed_id = ANY($10::int[])))`, params);
 
   const candidates = rows.filter((r) => !r.clicked && !readClusters.has(String(r.cluster_id)));
   // Saved searches, words: names embed poorly ("Sooryavanshi" stories sit at 0.83–0.87), so a story

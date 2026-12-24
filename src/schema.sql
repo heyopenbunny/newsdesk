@@ -205,8 +205,28 @@ CREATE TABLE IF NOT EXISTS user_publishers (
   position   smallint NOT NULL CHECK (position IN (-1, 1, 2)),
   PRIMARY KEY (user_id, publisher)
 );
--- How much measured publisher trust counts in the feed (applied once there are 30 days of history).
-ALTER TABLE users ADD COLUMN IF NOT EXISTS trust text NOT NULL DEFAULT 'light';
+-- Every feed a story arrived from (the same link is often in an outlet's Top and India feeds).
+-- A story is hidden only when every feed that carries it is switched off; one with no feed left
+-- (its added feed was removed, a saved story kept) is hidden from feed and search.
+CREATE TABLE IF NOT EXISTS article_feeds (
+  article_id  bigint NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+  feed_id     int NOT NULL REFERENCES feeds(id) ON DELETE CASCADE,
+  PRIMARY KEY (article_id, feed_id)
+);
+CREATE INDEX IF NOT EXISTS article_feeds_feed_idx ON article_feeds (feed_id);
+-- Upgrade: stories stored before this table know only their first feed.
+INSERT INTO article_feeds (article_id, feed_id)
+  SELECT id, feed_id FROM articles WHERE feed_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM article_feeds LIMIT 1)
+  ON CONFLICT DO NOTHING;
+-- Fetched from an address someone typed (an added feed): its page and photos are only ever
+-- fetched through the guard (src/safe-fetch.mjs), even after the feed is removed.
+ALTER TABLE articles ADD COLUMN IF NOT EXISTS untrusted boolean NOT NULL DEFAULT false;
+
+-- How much measured source trust counts in the feed (off / light / strong), applied in a later
+-- update once there are 30 days of history. NULL = not chosen (the default then applies).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS trust text;
+ALTER TABLE users ALTER COLUMN trust DROP NOT NULL;   -- (an early 0.2.7 build had NOT NULL DEFAULT 'light')
+ALTER TABLE users ALTER COLUMN trust DROP DEFAULT;
 
 -- ───────── Publisher record ─────────
 -- One row per outlet, language and day, summed up before articles are pruned (14 days), so trust
@@ -225,6 +245,8 @@ CREATE TABLE IF NOT EXISTS publisher_daily (
   firsts       int NOT NULL DEFAULT 0,
   copies       int NOT NULL DEFAULT 0,
   sensational  int NOT NULL DEFAULT 0,
+  def_version  smallint NOT NULL DEFAULT 1,   -- which definitions above produced the counts
   PRIMARY KEY (day, publisher, lang)
 );
+ALTER TABLE publisher_daily ADD COLUMN IF NOT EXISTS def_version smallint NOT NULL DEFAULT 1;
 CREATE TABLE IF NOT EXISTS publisher_days (day date PRIMARY KEY, recorded_at timestamptz NOT NULL DEFAULT now());

@@ -89,6 +89,9 @@ export async function applyEvents(userId, events) {
          topic_affinity=$6, source_affinity=$7, hidden_topics=$8, hidden_sources=$9, event_count=event_count+$10, updated_at=now()
        WHERE user_id=$1`,
       [userId, toSql(longSum), longW, toSql(sessSum), sessW, topicAff, sourceAff, [...hiddenTopics], [...hiddenSources], counted]);
+    // Hiding a source (⋯ on a story) replaces any More/Top/Less step for it, so unhiding it later
+    // brings it back at Normal, as on Sources.
+    if (hiddenSources.size) await client.query(`DELETE FROM user_publishers WHERE user_id=$1 AND publisher = ANY($2)`, [userId, [...hiddenSources]]);
     await client.query('COMMIT');
   } catch (e) {
     await client.query('ROLLBACK');

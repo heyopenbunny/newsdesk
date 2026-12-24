@@ -69,10 +69,27 @@ const txt = (v) => {
 };
 
 const ENTITY = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" };
+// Script/style blocks removed with indexOf, not a lazy regex: "<script" repeated with no closing tag
+// made that regex scan to the end each time (seconds to minutes on a hostile feed).
+function dropBlocks(s) {
+  let out = '', i = 0;
+  const low = s.toLowerCase();
+  for (;;) {
+    const a = low.indexOf('<script', i), b = low.indexOf('<style', i);
+    const start = a < 0 ? b : b < 0 ? a : Math.min(a, b);
+    if (start < 0) return out + s.slice(i);
+    const tag = start === a ? '</script' : '</style';
+    const end = low.indexOf(tag, start);
+    out += s.slice(i, start) + ' ';
+    if (end < 0) return out;                           // unclosed: drop the rest
+    const close = low.indexOf('>', end);
+    i = close < 0 ? s.length : close + 1;
+  }
+}
+const MAX_FIELD = 20000;     // titles and summaries are cut to a few hundred characters anyway
 export function stripHtml(s) {
-  return String(s || '')
-    .replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
+  return dropBlocks(String(s || '').slice(0, MAX_FIELD))
+    .replace(/<[^>]{0,2000}>/g, ' ')
     .replace(/&(#?\w+);/g, (m, e) => ENTITY[e] ?? (e[0] === '#' ? String.fromCodePoint(e[1] === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)) : m))
     .replace(/\s+/g, ' ')
     .trim();
@@ -175,7 +192,7 @@ export async function discoverFeeds(home) {
 export function pagePhoto(html, pageUrl) {
   const head = html.slice(0, 200000);
   for (const key of ['og:image:secure_url', 'og:image', 'twitter:image', 'twitter:image:src']) {
-    const re = new RegExp(`<meta[^>]+(?:property|name)=["']${key.replace(/:/g, '\\:')}["'][^>]*>`, 'i');
+    const re = new RegExp(`<meta[^>]{1,1000}?(?:property|name)=["']${key.replace(/:/g, '\\:')}["'][^>]{0,1000}>`, 'i');
     const tag = re.exec(head)?.[0];
     const content = tag && /content=["']([^"']+)["']/i.exec(tag)?.[1];
     if (content) {
