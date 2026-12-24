@@ -87,10 +87,6 @@ html.scrolling { scrollbar-color: color-mix(in srgb, var(--faint) 70%, transpare
 .icon-btn:hover { background: var(--surface-2); color: var(--text); }
 .icon-btn:disabled { opacity: .5; cursor: default; }
 .icon-btn.on { color: var(--accent); }
-/* Refreshing (tap the logo): the logo breathes until the new list is in. */
-.brand.refreshing img { animation: breathe .9s ease-in-out infinite; }
-@keyframes breathe { 50% { transform: scale(.86); opacity: .65; } }
-@media (prefers-reduced-motion: reduce) { .brand.refreshing img { animation: none; opacity: .6; } }
 /* Desktop popup: drag the window by its header or reader bar; controls stay clickable. */
 .in-app .bar, .in-app .reader-bar { -webkit-app-region: drag; -webkit-user-select: none; user-select: none; }
 .in-app .bar button, .in-app .reader-bar button { -webkit-app-region: no-drag; }

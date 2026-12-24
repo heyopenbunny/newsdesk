@@ -133,8 +133,8 @@ by several outlets is one card.
 - **Always fresh** — the refresh button is a small logo tile that drains as the feed ages (full after a
   refresh, empty after 8 hours). A feed last refreshed 10+ hours ago refreshes by itself when you're at the top and
   not scrolling (also when the popup opens again); further down, a *New stories* button appears
-  instead of the page jumping. The ↻ button (or the logo) refreshes on demand, and ⋮ opens Your
-  interests, Saved stories and Advanced settings. Drag the desktop popup by its header.
+  instead of the page jumping. The ↻ tile refreshes on demand (the logo takes you back to the top), and
+  ⋮ opens Your interests, Saved stories and Advanced settings. Drag the desktop popup by its header.
 - **Share** any story: copy link, WhatsApp, Telegram, X or email.
 - **Desktop popup** — a phone-sized window that opens above your panel, with stories in a
   built-in reader: instant preview, ads and trackers blocked (except on sites that wall off ad

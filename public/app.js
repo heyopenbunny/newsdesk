@@ -18,7 +18,7 @@ const menuRoot = document.getElementById('menu-root');
 const readerRoot = document.getElementById('reader-root');
 const toastRoot = document.getElementById('toast-root');
 const bar = document.getElementById('bar');
-const homeBtn = document.getElementById('home');   // the logo: tap to refresh (there's no separate button)
+const homeBtn = document.getElementById('home');   // the logo: back to the feed / to the top (↻ refreshes)
 
 // ───────── tiny DOM helpers ─────────
 function h(tag, props = {}, ...kids) {
@@ -725,7 +725,6 @@ function drawTileLevel() {
 setInterval(drawTileLevel, 60e3);
 function setRefreshing(on) {
   refreshing = on;
-  homeBtn.classList.toggle('refreshing', on);
   refreshBtn.setAttribute('aria-busy', String(on));
   clearTimeout(tileStop);
   if (on) {
@@ -1650,12 +1649,12 @@ refreshBtn.onclick = () => {
 };
 document.getElementById('more-btn').onclick = (e) => openPageMenu(e.currentTarget);
 document.getElementById('search-btn').onclick = () => { if (searchOpen) closeSearch(); else openSearch(); };
-// Logo: from search or another page, back to the feed; on the feed, back to the top and refresh.
+// Logo: from search or another page, back to the feed; on the feed, back to the top. (Refreshing is
+// the ↻ tile's job.)
 homeBtn.onclick = () => {
   if (searchOpen) return closeSearch();
   if (location.hash) { location.hash = ''; return; }
   scrollTo({ top: 0, behavior: 'smooth' });
-  refreshFeed();
 };
 let scrollFade;
 addEventListener('scroll', () => {
