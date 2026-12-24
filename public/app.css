@@ -543,7 +543,8 @@ html { scrollbar-gutter: stable; }
 .switch[aria-checked="true"] { box-shadow: none; }
 
 /* Top bar: refresh + ⋮ menu; "New stories" when the feed is out of date and you're scrolled down */
-#refresh-btn.refreshing svg { animation: spin .8s linear infinite; }
+#refresh-btn svg { display: block; transform-origin: 50% 50%; }   /* the glyph is symmetric about the centre, so it spins in place */
+#refresh-btn.refreshing svg { animation: spin .9s linear infinite; }
 .page-menu [aria-current="page"] { color: var(--accent); font-weight: 600; }
 .page-menu [aria-current="page"] svg { color: var(--accent); }
 .new-pill { position: fixed; top: calc(var(--bar-h) + 10px); left: 50%; transform: translateX(-50%); z-index: 30; display: inline-flex; align-items: center; gap: 6px; padding: 8px 16px; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-size: 14px; font-weight: 600; box-shadow: 0 4px 14px rgba(16, 24, 40, .25); }
