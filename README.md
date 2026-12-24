@@ -130,8 +130,9 @@ by several outlets is one card.
 
 **Everywhere you are**
 - **Web app** — phone-first, works on desktop; light, dark or system theme.
-- **Refreshes only two ways** — when you press ↻, or by itself once the feed was last refreshed
-  10+ hours ago (when you open the popup, or after you've been still for a minute). The ↻ button
+- **Refreshes only when it should** — when you press ↻; by itself once the feed was last
+  refreshed 10+ hours ago (when you open the popup, or after you've been still for a minute); and
+  after a start or a sleep, once the catch-up fetch is in ("Getting today's news…"). The ↻ button
   is a small logo tile that drains as the feed ages: full after a refresh, empty after 8 hours.
   Nothing else reloads the feed: coming back from another page puts you where you were, and
   topics or searches you follow show up from the next refresh. The logo takes you back to the

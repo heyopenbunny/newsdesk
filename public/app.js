@@ -277,11 +277,15 @@ addEventListener('nd:story-native', () => {
   reader.el.querySelector('.reader-progress').className = 'reader-progress done';
 });
 addEventListener('nd:close-story', () => closeStory(true));
-// ───────── refreshing: only two ways ─────────
-// The feed reloads only when (1) the person presses ↻ (or a Retry button), or (2) it was last refreshed
-// AUTO_REFRESH_AFTER_MS (10 h) ago or more. The 10-hour check runs every minute, when the popup opens
-// again and when a browser tab comes back — never while a story, search or menu is open, and never
-// while the person is scrolling or tapping (it waits until they've been still for a minute).
+// ───────── refreshing: three ways only ─────────
+// The feed reloads only when:
+//   1. the person presses ↻ (or a Retry button);
+//   2. it was last refreshed AUTO_REFRESH_AFTER_MS (10 h) ago or more — checked every minute, when
+//      the popup opens again and when a browser tab comes back; never while a story, search or menu
+//      is open, and never while the person is scrolling or tapping (it waits until they've been
+//      still for a minute);
+//   3. after a start or a sleep the collector is catching up: "Getting today's news…", then one
+//      refresh once fresh news is in (waitForFresh, below).
 let lastInput = Date.now();
 for (const t of ['pointerdown', 'keydown', 'wheel', 'touchstart']) addEventListener(t, () => { lastInput = Date.now(); }, { passive: true, capture: true });
 addEventListener('scroll', () => { lastInput = Date.now(); }, { passive: true });
@@ -290,11 +294,42 @@ function autoRefreshDue({ checkIdle = true } = {}) {
   if (Date.now() - feed.loadedAt < AUTO_REFRESH_AFTER_MS) return false;
   return !checkIdle || Date.now() - lastInput >= IDLE_BEFORE_REFRESH_MS;
 }
-addEventListener('nd:shown', () => { if (autoRefreshDue({ checkIdle: false })) refreshFeed({ quiet: true }); });   // popup opened again
-document.addEventListener('visibilitychange', () => {
-  if (!IN_APP && document.visibilityState === 'visible' && autoRefreshDue({ checkIdle: false })) refreshFeed({ quiet: true });
-});
-setInterval(() => { if (document.visibilityState === 'visible' && autoRefreshDue()) refreshFeed({ quiet: true }); }, 60e3);
+// Popup opened again / tab back: the 10-hour refresh if due; and after a sleep (the collector hasn't
+// fetched for a while), wait for fresh news.
+const onBack = () => { if (autoRefreshDue({ checkIdle: false })) refreshFeed({ quiet: true }).then(waitForFresh); else waitForFresh(); };
+addEventListener('nd:shown', onBack);
+document.addEventListener('visibilitychange', () => { if (!IN_APP && document.visibilityState === 'visible') onBack(); });
+setInterval(() => { if (document.visibilityState === 'visible' && autoRefreshDue()) refreshFeed({ quiet: true }).then(waitForFresh); }, 60e3);
+
+// ───────── catching up after sleep ─────────
+// If the collector hasn't fetched for a while (the laptop was asleep or just booted), say so and
+// refresh by itself once a fresh fetch has been processed — instead of showing yesterday's feed.
+const STALE_FETCH_MS = 15 * 60e3;
+let waitingFresh = false;
+async function waitForFresh() {
+  if (waitingFresh || !feed) return;
+  let s;
+  try { s = await api('/api/stats'); } catch { return; }
+  // last_ready: newest article that's been processed (only those can be shown). After a long
+  // sleep the catch-up fetch brings thousands, which take a few minutes to process.
+  const last = Date.parse(s.last_ready || 0);
+  if (Date.now() - last < STALE_FETCH_MS) return;
+  waitingFresh = true;
+  toast("Getting today's news…", null, 60e3);
+  try {
+    for (let i = 0; i < 60; i++) {                                  // up to 10 minutes
+      await new Promise((r) => setTimeout(r, 10e3));
+      try { s = await api('/api/stats'); } catch { continue; }
+      if (Date.now() - Date.parse(s.last_ready || 0) < STALE_FETCH_MS && s.pending_embed < 100) {
+        if (!reader) await refreshFeed();                           // toasts "N new stories"
+        else feed.loadedAt = 0;                                     // refresh when the reader closes
+        return;
+      }
+      if (i % 5 === 4) toast("Getting today's news…", null, 60e3);
+    }
+    toast("Couldn't get fresh news — check your connection", { label: 'Retry', run: () => refreshFeed() }, 5000);
+  } finally { waitingFresh = false; }
+}
 
 // ───────── hide with undo ─────────
 let pendingHide = null;
@@ -673,6 +708,7 @@ async function showFeed() {
     if (feed === f) { f.loading = false; armPrefetch(); }
     setRefreshing(false);
   }
+  if (feed === f) waitForFresh();      // just started / woke up: fresh news is on its way
   if (feed === f && f.count) offerSuggestion(f);
 }
 
