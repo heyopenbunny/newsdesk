@@ -125,9 +125,15 @@ main { max-width: 640px; margin: 0 auto; padding: 0 12px calc(env(safe-area-inse
 .img-wrap img.loaded { opacity: 1; }
 
 /* Lead: first story of each day — large photo, publisher and time on the photo. */
-.card.lead .img-wrap { aspect-ratio: 16 / 9; }   /* the photo's own shape is set per card (2:1 … 1:1) */
-.card.lead .img-wrap img { object-position: center 25%; }   /* taller than square: keep the upper part (faces) */
-.card.row .img-wrap img, .mini-row img, .saved-link img { object-position: center 30%; }   /* square thumbnails: crop from the upper part */
+.card.lead .img-wrap { aspect-ratio: 16 / 9; }   /* until the photo's own shape is known (set per card, never taller than square) */
+/* The big photo is drawn at the card's width and its own height: no object-fit scaling or cropping
+   by the browser. Only a photo taller than square overflows the square frame, and its bottom is
+   trimmed (the top, where faces usually are, stays). */
+.card.lead .img-wrap img { height: auto; object-fit: fill; }
+/* Square thumbnails, no object-fit either: a tall or square photo fills the width at its own shape and
+   shows its top; a wide one (class .wide, set on load) fills the height at its own shape, centred. */
+.card.row .img-wrap img { height: auto; object-fit: fill; }
+.card.row .img-wrap img.wide { width: auto; height: 100%; max-width: none; position: relative; left: 50%; transform: translateX(-50%); }
 .card.lead .overlay {
   position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: flex-end; gap: 8px;
   padding: 28px 14px 9px; font-size: 12px; color: #fff;
