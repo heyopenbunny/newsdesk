@@ -1127,7 +1127,7 @@ async function runSearch() {
         } else {
           const { searches } = await api(`/api/users/${userId}/searches`, { method: 'POST', body: { query: q } });
           saved = searches.find((s) => s.query.toLowerCase() === q.toLowerCase()) || null;
-          toast(`Following “${q}” — matching stories rise in your feed. Manage under 👤`, null, 4000);
+          toast(`Following “${q}” — matching stories rise in your feed. Manage in ⋮ → Your interests`, null, 4000);
         }
         draw(); if (feed) feed.loadedAt = 0;
       } catch (e) { toast(e.message || "Couldn't change this search"); }
@@ -1137,7 +1137,7 @@ async function runSearch() {
   head.append(count, (r.topic || r.canFollow) ? follow : '');
   const fixedNote = r.correctedFrom ? h('p', { class: 'search-fixed' }, 'Showing results for ', h('b', { text: q }), ' · ',
     h('button', { class: 'link-inline', text: `Search “${r.correctedFrom}” instead`, onclick: () => { searchInput.value = r.correctedFrom; runSearch(); } })) : null;
-  const hiddenNote = r.topic?.hidden ? h('p', { class: 'note', text: `You've hidden ${r.topic.label} — its stories are left out. Unhide it under 👤.` }) : null;
+  const hiddenNote = r.topic?.hidden ? h('p', { class: 'note', text: `You've hidden ${r.topic.label} — its stories are left out. Unhide it in ⋮ → Your interests.` }) : null;
   const list = r.items.length
     ? h('div', { class: 'search-list' }, ...r.items.map((it) => miniRow(it, { words: r.words })))
     : h('div', { class: 'search-empty' },
