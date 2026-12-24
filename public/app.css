@@ -80,7 +80,7 @@ html.scrolling { scrollbar-color: color-mix(in srgb, var(--faint) 70%, transpare
   transition: border-color .2s, box-shadow .2s;
 }
 .bar.scrolled { border-bottom-color: var(--line); box-shadow: 0 2px 8px rgba(16, 24, 40, .06); }
-.brand { display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 4px; border-radius: 10px; font-size: 19px; font-weight: 700; letter-spacing: -.01em; }
+.brand { display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 4px; border-radius: 10px; font-size: 19px; font-weight: 700; letter-spacing: -.01em; cursor: default; user-select: none; }
 .brand img { border-radius: 7px; }
 .bar-actions { display: flex; gap: 2px; }
 .icon-btn { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; color: var(--muted); transition: background .15s, color .15s; }

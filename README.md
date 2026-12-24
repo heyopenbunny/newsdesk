@@ -135,8 +135,7 @@ by several outlets is one card.
   after a start or a sleep, once the catch-up fetch is in ("Getting today's news…"). The ↻ button
   is a small logo tile that drains as the feed ages: full after a refresh, empty after 8 hours.
   Nothing else reloads the feed: coming back from another page puts you where you were, and
-  topics or searches you follow show up from the next refresh. The logo takes you back to the
-  top; ⋮ opens Your interests, Saved stories and Advanced settings. Drag the desktop popup by its
+  topics or searches you follow show up from the next refresh. ⋮ opens Your interests, Saved stories and Advanced settings. Drag the desktop popup by its
   header.
 - **Share** any story: copy link, WhatsApp, Telegram, X or email.
 - **Desktop popup** — a phone-sized window that opens above your panel, with stories in a
