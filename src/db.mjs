@@ -17,7 +17,17 @@ export const toSql = pgvector.toSql;
 
 export async function migrate() {
   const sql = fs.readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
-  await q(sql);
+  // The server and the collector start together and both migrate: on an empty database two
+  // CREATE TABLE IF NOT EXISTS for the same table at once fail ("duplicate key … pg_type"), which
+  // crashed the server on a fresh install. One at a time: the second waits, then finds it all done.
+  const c = await pool.connect();
+  try {
+    await c.query('SELECT pg_advisory_lock(4600001)');
+    await c.query(sql);
+  } finally {
+    await c.query('SELECT pg_advisory_unlock(4600001)').catch(() => {});
+    c.release();
+  }
   // Parse vector columns into arrays on every connection, registered once and globally (a
   // per-connection async registration races the first query).
   const { rows: [t] } = await q(`SELECT oid FROM pg_type WHERE typname = 'vector'`);
