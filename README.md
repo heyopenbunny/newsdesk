@@ -130,7 +130,8 @@ by several outlets is one card.
 
 **Everywhere you are**
 - **Web app** — phone-first, works on desktop; light, dark or system theme.
-- **Always fresh** — a feed last refreshed 4+ hours ago refreshes by itself when you're at the top and
+- **Always fresh** — the refresh button is a small logo tile that drains as the feed ages (full after a
+  refresh, empty after 8 hours). A feed last refreshed 10+ hours ago refreshes by itself when you're at the top and
   not scrolling (also when the popup opens again); further down, a *New stories* button appears
   instead of the page jumping. The ↻ button (or the logo) refreshes on demand, and ⋮ opens Your
   interests, Saved stories and Advanced settings. Drag the desktop popup by its header.

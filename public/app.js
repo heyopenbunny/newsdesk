@@ -6,7 +6,8 @@ const PAGE_SIZE = 50;
 const PREFETCH_FROM_END = 3;          // load the next page when the 3rd-last card comes into view
 const SKELETON_DELAY_MS = 150;        // show placeholders only if the first load is slower than this
 const UNDO_MS = 4000;                 // "Hidden · Undo" window before a hide is sent
-const AUTO_REFRESH_AFTER_MS = 4 * 3600e3;  // a feed last refreshed this long ago refreshes by itself
+const AUTO_REFRESH_AFTER_MS = 10 * 3600e3; // a feed last refreshed this long ago refreshes by itself
+const TILE_EMPTY_AFTER_MS = 8 * 3600e3;    // the refresh tile drains as the feed ages: empty after this
 const IDLE_BEFORE_REFRESH_MS = 60e3;       // …but never while the person is scrolling or tapping
 const REVEAL_MAX_MS = 8000;           // backstop only: normally the app reports when the page has painted
 const IN_APP = navigator.userAgent.includes('Electron');   // desktop popup: stories open in-page
@@ -707,6 +708,20 @@ const refreshBtn = document.getElementById('refresh-btn');
 // the fill it's in rather than stopping half-full.
 const TILE_FILL_MS = 1800;
 let tileStart = 0, tileStop = 0;
+// How fresh the feed is, at a glance: the tile is full just after a refresh and drains to empty over
+// TILE_EMPTY_AFTER_MS. Updated every minute and after each refresh; the button's label says the age.
+let lastRefreshAt = Date.now();
+function drawTileLevel() {
+  if (feed?.loadedAt) lastRefreshAt = feed.loadedAt;
+  const age = Date.now() - lastRefreshAt;
+  const level = Math.max(0, Math.min(1, 1 - age / TILE_EMPTY_AFTER_MS));
+  refreshBtn.style.setProperty('--rt-y', `${(-3 + (1 - level) * 25).toFixed(2)}px`);   // full −3 px … empty 22 px (below the tile)
+  const mins = Math.round(age / 60e3);
+  const when = mins < 1 ? 'just now' : mins < 60 ? `${mins} min ago` : `${Math.round(mins / 60)} h ago`;
+  refreshBtn.title = `Refresh (last refreshed ${when})`;
+  refreshBtn.setAttribute('aria-label', `Refresh the feed, last refreshed ${when}`);
+}
+setInterval(drawTileLevel, 60e3);
 function setRefreshing(on) {
   refreshing = on;
   homeBtn.classList.toggle('refreshing', on);
@@ -717,7 +732,7 @@ function setRefreshing(on) {
     if (!refreshBtn.classList.contains('refreshing')) { tileStart = Date.now(); refreshBtn.classList.add('refreshing'); }
   } else {
     const left = TILE_FILL_MS - ((Date.now() - tileStart) % TILE_FILL_MS);
-    tileStop = setTimeout(() => refreshBtn.classList.remove('refreshing'), left);
+    tileStop = setTimeout(() => { drawTileLevel(); refreshBtn.classList.remove('refreshing'); }, left);
   }
 }
 async function refreshFeed({ quiet = false } = {}) {
@@ -1656,3 +1671,4 @@ addEventListener('keydown', (e) => {
 });
 refreshPush();
 route();
+drawTileLevel();

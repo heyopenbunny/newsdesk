@@ -547,7 +547,7 @@ html { scrollbar-gutter: stable; }
    blue wave, and an amber and an orange drop fall in. */
 #refresh-btn svg { display: block; }
 .refresh-tile .rt-drop { opacity: 0; }
-.refresh-tile .rt-liquid { transform: translateY(-3px); }   /* at rest: full, no crest showing */
+.refresh-tile .rt-liquid { transform: translateY(var(--rt-y, -3px)); transition: transform .8s ease-out; }   /* at rest: as full as the feed is fresh */
 #refresh-btn.refreshing .rt-liquid { animation: rt-fill 1.8s ease-in-out infinite; }
 #refresh-btn.refreshing .rt-wave { animation: rt-wave 1s linear infinite; }
 #refresh-btn.refreshing .rt-drop { animation: rt-drip 1.8s ease-in infinite; }
