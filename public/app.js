@@ -1200,9 +1200,6 @@ async function showMe() {
         h('div', { class: 'grow' }, h('div', { text: label(t) }), h('div', { class: 'bar-meter', style: `width:${Math.max(4, (Math.max(t.score, 0) / max) * 100)}%` }))))
     : [h('p', { class: 'note', text: 'Nothing yet — read a few stories.' })];
   const hidden = [...me.profile.hiddenTopics, ...me.profile.hiddenSources];
-  // Segmented control; an option given an icon shows only the icon (label → tooltip + aria-label).
-  const seg = (current, options, onPick, groupLabel) => h('div', { class: 'segmented', role: 'group', 'aria-label': groupLabel },
-    options.map(([v, label, icon]) => h('button', { 'aria-pressed': String(current === v), 'aria-label': label, title: label, class: icon ? 'icon-seg' : null, onclick: () => onPick(v) }, icon ? svg(icon, 18) : label)));
 
   view.replaceChildren(h('section', { class: 'panel' },
     h('div', { class: 'panel-head' },
@@ -1264,6 +1261,9 @@ async function showMe() {
         ...me.profile.hiddenSources.map((s) => hiddenChip(s, { unhideSource: s }))),
       hidden.length > 2 ? h('div', { class: 'btn-row' }, h('button', { class: 'btn', text: 'Unhide all', onclick: async () => { await api(`/api/users/${userId}`, { method: 'PATCH', body: { unhide: true } }); toast('Everything is visible again'); showMe(); } })) : null) : null,
 
+    h('h2', { text: 'More' }),
+    navRow('Advanced settings', 'Publisher trust, outlets, feeds, add an RSS feed', '#advanced'),
+
     me.account || cfg.googleClientId ? h('h2', { text: 'Account' }) : null,
     me.account
       ? h('div', { class: 'row-item' }, h('span', { class: 'grow', text: `${me.account.name || ''} · ${me.account.email}` }), h('button', { class: 'btn', text: 'Sign out', onclick: signOut }))
@@ -1324,6 +1324,212 @@ function confirmReset(opener) {
   sheet.querySelector('.btn').focus();
 }
 
+// ───────── Advanced settings: publisher trust, outlets, feeds, adding a feed ─────────
+const panelHead = (title, back) => h('div', { class: 'panel-head' },
+  h('button', { class: 'icon-btn', 'aria-label': 'Back', title: 'Back', onclick: () => { location.hash = back; } }, svg(ICON.back, 22)),
+  h('h1', { text: title }));
+const navRow = (title, sub, hash) => h('button', { class: 'nav-row two', onclick: () => { location.hash = hash; } },
+  h('span', {}, h('b', { text: title }), h('small', { text: sub })), svg(ICON.chevron, 18));
+const seg = (current, options, onPick, groupLabel) => h('div', { class: 'segmented', role: 'group', 'aria-label': groupLabel },
+  options.map(([v, label, icon]) => h('button', { 'aria-pressed': String(current === v), 'aria-label': label, title: label, class: icon ? 'icon-seg' : null, onclick: () => onPick(v) }, icon ? svg(icon, 18) : label)));
+const filterChips = (options, current, onPick) => h('div', { class: 'chips filter-chips', role: 'group', 'aria-label': 'Show' },
+  options.map(([v, label]) => h('button', { class: 'chip', 'aria-pressed': String(current === v), onclick: () => onPick(v) }, label)));
+const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+const langNamer = (languages) => (id) => languages.find((l) => l.id === id)?.name || id;
+
+async function showAdvanced() {
+  flush();
+  feed = null;
+  const a = await api(`/api/users/${userId}/advanced`);
+  const ready = a.historyDays >= a.needDays;
+  view.replaceChildren(h('section', { class: 'panel' },
+    panelHead('Advanced settings', '#me'),
+    h('h2', { text: 'Publisher trust' }),
+    h('p', { class: 'note', text: 'Lifts outlets that are often first to report a story and mostly write their own, compared with other outlets in the same language. At most 10% on Light, and less for outlets you read a lot. Your settings for an outlet always win.' }),
+    h('div', { class: 'btn-row' }, seg(a.trust, [['off', 'Off'], ['light', 'Light'], ['strong', 'Strong']], async (v) => {
+      try { await api(`/api/users/${userId}`, { method: 'PATCH', body: { trust: v } }); } catch { toast("Couldn't save — try again"); }
+      showAdvanced();
+    }, 'Publisher trust')),
+    h('p', { class: 'note history-note', text: ready
+      ? `Newsdesk has ${a.historyDays} days of each outlet's record. Trust starts counting in the next update.`
+      : `Newsdesk is building each outlet's record: ${a.historyDays} of ${a.needDays} days so far. Trust starts counting after that; your choice is kept.` }),
+    h('h2', { text: 'Publishers and feeds' }),
+    navRow('Publishers', `${plural(a.publishers.total, 'outlet')}${a.publishers.set ? ` · ${a.publishers.set} set by you` : ''}`, '#publishers'),
+    navRow('Feeds', [plural(a.feeds.total, 'feed'), a.feeds.off ? `${a.feeds.off} off` : '', a.feeds.mine ? `${a.feeds.mine} added by you` : ''].filter(Boolean).join(' · '), '#feeds'),
+    navRow('Add an RSS feed', 'Any site with an RSS or Atom feed', '#add-feed')));
+  scrollTo(0, 0);
+}
+
+const STEPS = [['hide', 'Hide'], ['less', 'Less'], ['normal', 'Normal'], ['more', 'More'], ['top', 'Top']];
+const STEP_TOAST = { hide: 'hidden from your feed and search', less: 'shown less', normal: 'back to normal', more: 'shown more', top: 'shown first' };
+async function showPublishers() {
+  flush();
+  feed = null;
+  const [{ items }, me, languages] = await Promise.all([api(`/api/users/${userId}/publishers`), api(`/api/users/${userId}`), api('/api/languages')]);
+  const langName = langNamer(languages);
+  const mine = new Set(me.langs);
+  let filter = 'mine', text = '';
+  const list = h('div', { class: 'pub-list' });
+  const count = h('p', { class: 'note list-count', 'aria-live': 'polite' });
+  const setStep = async (it, step, group) => {
+    const before = it.position;
+    it.position = step;
+    for (const b of group.children) b.setAttribute('aria-pressed', String(b.dataset.step === step));
+    try { await api(`/api/users/${userId}/publishers`, { method: 'PUT', body: { publisher: it.publisher, position: step } }); }
+    catch { it.position = before; for (const b of group.children) b.setAttribute('aria-pressed', String(b.dataset.step === before)); toast("Couldn't save — try again"); return; }
+    toast(`${it.publisher}: ${STEP_TOAST[step]}`, { label: 'Undo', run: () => setStep(it, before, group) }, 4000);
+  };
+  const row = (it) => {
+    const group = h('div', { class: 'steps', role: 'group', 'aria-label': `How much ${it.publisher} to show` },
+      STEPS.map(([v, label]) => h('button', { 'data-step': v, 'aria-pressed': String(it.position === v), onclick: () => setStep(it, v, group) }, label)));
+    return h('div', { class: 'pub-row' },
+      h('div', { class: 'pub-name' }, h('b', { text: it.publisher }), h('small', { text: `${it.langs.map(langName).join(', ')} · ${plural(it.stories, 'story', 'stories')} in 2 weeks` })),
+      group);
+  };
+  const draw = () => {
+    const t = text.trim().toLowerCase();
+    const shown = items.filter((it) => (filter === 'all' || (filter === 'set' ? it.position !== 'normal' : it.langs.some((l) => mine.has(l))))
+      && (!t || it.publisher.toLowerCase().includes(t)));
+    list.replaceChildren(...(shown.length ? shown.map(row) : [h('p', { class: 'note empty', text: filter === 'set' ? 'You haven\u2019t set any outlet yet.' : 'No outlet matches.' })]));
+    count.textContent = `${plural(shown.length, 'outlet')}`;
+  };
+  const search = h('input', { type: 'search', class: 'panel-search', placeholder: 'Search outlets', 'aria-label': 'Search outlets', autocomplete: 'off' });
+  search.addEventListener('input', () => { text = search.value; draw(); });
+  const chips = () => filterChips([['mine', 'Your languages'], ['all', 'All languages'], ['set', 'Set by you']], filter, (v) => { filter = v; chipBox.replaceChildren(chips()); draw(); });
+  const chipBox = h('div', {}, chips());
+  view.replaceChildren(h('section', { class: 'panel' },
+    panelHead('Publishers', '#advanced'),
+    h('p', { class: 'note', text: 'Choose how much of each outlet you see. More and Top lift its stories; Less pushes them down; Hide removes them from your feed and search.' }),
+    search, chipBox, count, list));
+  draw();
+  scrollTo(0, 0);
+}
+
+async function showFeeds() {
+  flush();
+  feed = null;
+  const [{ items }, me, languages] = await Promise.all([api(`/api/users/${userId}/feeds`), api(`/api/users/${userId}`), api('/api/languages')]);
+  const langName = langNamer(languages);
+  const mine = new Set(me.langs);
+  let filter = 'mine', text = '';
+  const broken = (f) => f.errorCount >= 3;
+  const section = (f) => {
+    // "ABC News: Top Stories" under ABC News → "Top Stories"
+    const esc = f.publisher.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const t = (f.title || '').replace(/\s+/g, ' ').trim().replace(new RegExp(`^${esc}\\s*[:|\\-–—·]?\\s*`, 'i'), '');
+    if (t && t.length <= 32 && t.toLowerCase() !== f.publisher.toLowerCase()) return t;
+    return f.custom ? '' : (f.category ? f.category[0].toUpperCase() + f.category.slice(1) : '');
+  };
+  const list = h('div', { class: 'feed-list' });
+  const count = h('p', { class: 'note list-count', 'aria-live': 'polite' });
+  const row = (f) => {
+    const name = [f.publisher, section(f)].filter(Boolean).join(' · ');
+    const sw = h('button', { class: 'switch', role: 'switch', 'aria-checked': String(f.on), 'aria-label': name });
+    sw.onclick = async () => {
+      const on = !f.on;
+      f.on = on; sw.setAttribute('aria-checked', String(on));
+      try { await api(`/api/users/${userId}/feeds/${f.id}`, { method: 'PUT', body: { on } }); }
+      catch { f.on = !on; sw.setAttribute('aria-checked', String(!on)); toast("Couldn't save — try again"); return; }
+      toast(on ? `${name} on` : `${name} off — its stories are gone from your feed and search`);
+    };
+    const meta = broken(f)
+      ? h('small', { class: 'warn', text: `Not working${f.lastOkAt ? ` since ${new Date(f.lastOkAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}` : ''} · ${(f.lastError || 'no answer').slice(0, 60)}` })
+      : h('small', { text: [langName(f.lang), f.perDay ? `${f.perDay < 1 ? 'under 1' : Math.round(f.perDay)} a day` : 'nothing this week', f.lastOkAt ? `updated ${ago(f.lastOkAt)} ago` : 'not fetched yet'].join(' · ') });
+    return h('div', { class: 'feed-row' },
+      h('div', { class: 'feed-name' }, h('b', {}, name, f.custom ? h('span', { class: 'tag', text: f.mine ? 'Added by you' : 'Added on this computer' }) : null), meta),
+      f.mine ? h('button', { class: 'btn small', 'aria-label': `Remove ${name}`, text: 'Remove', onclick: (e) => confirmRemoveFeed(f, name, e.currentTarget) }) : null,
+      sw);
+  };
+  const draw = () => {
+    const t = text.trim().toLowerCase();
+    const keep = { mine: (f) => mine.has(f.lang), all: () => true, off: (f) => !f.on, broken, added: (f) => f.custom }[filter];
+    const shown = items.filter((f) => keep(f) && (!t || `${f.publisher} ${f.title} ${f.category}`.toLowerCase().includes(t)));
+    list.replaceChildren(...(shown.length ? shown.map(row) : [h('p', { class: 'note empty', text: { off: 'All your feeds are on.', broken: 'Every feed is working.', added: 'No feeds added yet.' }[filter] || 'No feed matches.' })]));
+    count.textContent = plural(shown.length, 'feed');
+  };
+  const search = h('input', { type: 'search', class: 'panel-search', placeholder: 'Search feeds', 'aria-label': 'Search feeds', autocomplete: 'off' });
+  search.addEventListener('input', () => { text = search.value; draw(); });
+  const chips = () => filterChips([['mine', 'Your languages'], ['all', 'All'], ['off', 'Off'], ['broken', 'Not working'], ['added', 'Added']], filter, (v) => { filter = v; chipBox.replaceChildren(chips()); draw(); });
+  const chipBox = h('div', {}, chips());
+  view.replaceChildren(h('section', { class: 'panel' },
+    panelHead('Feeds', '#advanced'),
+    h('p', { class: 'note', text: 'Switching a feed off removes its stories from your feed and search, including ones you saw before. Saved stories stay.' }),
+    h('div', { class: 'btn-row' }, h('button', { class: 'btn', onclick: () => { location.hash = '#add-feed'; } }, svg(ICON.plus, 16), 'Add an RSS feed')),
+    search, chipBox, count, list));
+  draw();
+  scrollTo(0, 0);
+}
+
+function confirmRemoveFeed(f, name, opener) {
+  const close = () => { menuRoot.replaceChildren(); if (opener?.isConnected) opener.focus({ preventScroll: true }); };
+  const go = h('button', { class: 'btn danger', text: 'Remove' });
+  go.onclick = async () => {
+    go.disabled = true;
+    try { await api(`/api/users/${userId}/feeds/${f.id}`, { method: 'DELETE' }); menuRoot.replaceChildren(); toast(`${name} removed`); showFeeds(); }
+    catch { go.disabled = false; toast("Couldn't remove it — try again"); }
+  };
+  const sheet = h('div', { class: 'sheet confirm', role: 'alertdialog', 'aria-modal': 'true', 'aria-label': `Remove ${name}?` },
+    h('h2', { text: `Remove ${name}?` }),
+    h('p', { text: 'Its stories leave everyone\u2019s feed on this computer, except stories someone saved. You can add it again later.' }),
+    h('div', { class: 'btn-row' }, h('button', { class: 'btn', text: 'Cancel', onclick: close }), go));
+  toastRoot.replaceChildren();
+  menuRoot.replaceChildren(h('div', { class: 'sheet-backdrop', onclick: close }), sheet);
+  menuRoot.close = close;
+  sheet.querySelector('.btn').focus();
+}
+
+async function showAddFeed() {
+  flush();
+  feed = null;
+  const languages = await api('/api/languages');
+  const input = h('input', { type: 'url', id: 'feed-url', class: 'panel-search', placeholder: 'https://example.com/feed', 'aria-label': 'Feed or website address', autocomplete: 'off', inputmode: 'url', spellcheck: 'false' });
+  const err = h('p', { class: 'form-error', role: 'alert' });
+  const result = h('div', {});
+  const check = h('button', { class: 'btn primary-inline', type: 'submit', text: 'Check' });
+  const busy = (b, label) => { check.disabled = b; check.textContent = b ? label : 'Check'; };
+  const form = h('form', { class: 'add-feed', novalidate: true }, input, check);
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    err.textContent = ''; result.replaceChildren();
+    if (!input.value.trim()) { err.textContent = 'Paste a feed or website address.'; input.focus(); return; }
+    busy(true, 'Checking…');
+    try { showPreview(await api(`/api/users/${userId}/feeds/preview`, { method: 'POST', body: { url: input.value } })); }
+    catch (x) { err.textContent = x.message || "Couldn't check that address."; }
+    finally { busy(false); }
+  };
+  const showPreview = (p) => {
+    const lang = h('select', { id: 'feed-lang', 'aria-label': 'Language of this feed' }, languages.map((l) => h('option', { value: l.id, selected: l.id === p.lang, text: l.name })));
+    const name = h('input', { id: 'feed-name', type: 'text', value: p.name, maxlength: '60', 'aria-label': 'Name shown on its stories', autocomplete: 'off' });
+    const add = h('button', { class: 'btn primary-inline', text: p.existing ? 'Switch it on' : 'Add feed' });
+    add.onclick = async () => {
+      add.disabled = true; add.textContent = 'Adding…';
+      try {
+        const r = await api(`/api/users/${userId}/feeds`, { method: 'POST', body: { url: p.url, lang: lang.value, title: name.value } });
+        toast(r.existed ? `${p.existing.publisher} is on` : `${name.value.trim() || p.name} added — its stories appear within about 10 minutes`, null, 4000);
+        location.hash = '#feeds';
+      } catch (x) { add.disabled = false; add.textContent = p.existing ? 'Switch it on' : 'Add feed'; err.textContent = x.message || "Couldn't add it."; }
+    };
+    const facts = [p.perDay ? `about ${p.perDay < 1 ? 'one every few days' : `${Math.round(p.perDay)} stories a day`}` : 'nothing new this week',
+      `${p.withPhotos} of the latest ${p.count} have photos`];
+    result.replaceChildren(h('div', { class: 'feed-preview' },
+      h('h3', { text: p.existing ? p.existing.publisher : p.name }),
+      p.title !== p.name && !p.existing ? h('p', { class: 'note feed-title', text: p.title }) : null,
+      p.existing ? h('p', { class: 'note', text: `Already in Newsdesk as ${p.existing.publisher}. Switching it on adds it to your feed.` }) : h('p', { class: 'note', text: facts.join(' · ') }),
+      p.sameAs && !p.existing ? h('p', { class: 'note warn-note', text: `Newsdesk already collects these stories from ${p.sameAs}. Adding this feed won\u2019t bring new ones; check that ${p.sameAs} is switched on in Feeds instead.` }) : null,
+      p.withPhotos === 0 && !p.existing ? h('p', { class: 'note', text: 'Newsdesk will look for each story\u2019s photo on its page; stories without one aren\u2019t shown in the feed.' }) : null,
+      h('ul', { class: 'latest' }, p.latest.map((t) => h('li', { text: t }))),
+      p.existing ? null : h('label', { class: 'lang-pick' }, h('span', { text: 'Name' }), name),
+      p.existing ? null : h('label', { class: 'lang-pick' }, h('span', { text: 'Language' }), lang),
+      h('div', { class: 'btn-row' }, add, h('button', { class: 'btn', text: 'Cancel', onclick: () => { result.replaceChildren(); input.focus(); } }))));
+  };
+  view.replaceChildren(h('section', { class: 'panel' },
+    panelHead('Add an RSS feed', '#feeds'),
+    h('p', { class: 'note', text: 'Paste a feed address, or a site\u2019s home page and Newsdesk will look for its feed. It\u2019s on for you; others on this computer can switch it on in their feed list.' }),
+    form, err, result,
+    h('p', { class: 'note small-print', text: 'Addresses on this computer or your local network aren\u2019t allowed. Feeds over 5 MB or slower than 15 seconds are skipped. Up to 50 added feeds each.' })));
+  input.focus();
+}
+
 // ───────── routing ─────────
 function route() {
   menuRoot.replaceChildren();
@@ -1338,6 +1544,8 @@ function route() {
   }
   if (location.hash === '#saved') return showSaved().catch((e) => { if (e.status === 404) { forget(); route(); } else toast("Couldn't load saved stories"); });
   if (location.hash === '#me') return showMe().catch((e) => { if (e.status === 404) { forget(); route(); } else toast("Couldn't load your interests"); });
+  const advanced = { '#advanced': showAdvanced, '#publishers': showPublishers, '#feeds': showFeeds, '#add-feed': showAddFeed }[location.hash];
+  if (advanced) return advanced().catch((e) => { if (e.status === 404) { forget(); route(); } else toast("Couldn't load advanced settings"); });
   showFeed();
 }
 addEventListener('hashchange', route);

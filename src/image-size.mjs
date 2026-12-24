@@ -1,6 +1,7 @@
 // Read an image's pixel size from the first bytes of the file (no image library, no full
 // download): JPEG SOF marker, PNG IHDR, GIF header, WebP VP8 / VP8L / VP8X. Returns null when the
 // format is unknown or the header isn't within the first MAX_BYTES.
+import { safeFetch } from './safe-fetch.mjs';
 const MAX_BYTES = 64 * 1024;
 
 export function sizeFromBytes(b) {
@@ -46,9 +47,11 @@ export async function probeImageSize(url, { timeoutMs = 6000 } = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetch(url, {
+    // Through the guard: photo addresses come from feeds, including ones users add, so they must
+    // never reach this computer or the local network.
+    const res = await safeFetch(url, {
       headers: { Range: `bytes=0-${MAX_BYTES - 1}`, 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 NewsdeskBot/0.1', Accept: 'image/avif,image/webp,image/*;q=0.8' },
-      redirect: 'follow', signal: ctrl.signal,
+      signal: ctrl.signal, timeoutMs,
     });
     if (!res.ok || !res.body) return null;
     // Read with an explicit reader and cancel once the header is parsed. (Aborting inside a

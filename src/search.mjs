@@ -56,7 +56,7 @@ export function topicFor(text, topics) {
 // One regex per query word, matching any of its spellings ({ word: [other-script spellings] }).
 export const patternsFor = (words, alts = {}) => words.map((w) => [w, ...(alts[w] || [])].map(wordPattern).join('|'));
 
-export async function searchArticles({ vec, words = [], alts = {}, topic = null, langs, hiddenSources = [], hiddenTopics = [], days = 14, limit = 30, minSim = MIN_SIM }) {
+export async function searchArticles({ vec, words = [], alts = {}, topic = null, langs, hiddenSources = [], hiddenTopics = [], offFeeds = [], days = 14, limit = 30, minSim = MIN_SIM }) {
   const { rows } = await q(`
     WITH m AS (
       SELECT a.id, a.cluster_id, a.url, a.title, a.summary, a.image, a.image_w, a.publisher, a.lang, a.topics, a.published_at,
@@ -68,6 +68,7 @@ export async function searchArticles({ vec, words = [], alts = {}, topic = null,
       FROM articles a
       WHERE a.published_at > now() - ($3 || ' days')::interval AND a.embedding IS NOT NULL
         AND a.lang = ANY($4) AND NOT (a.publisher = ANY($5)) AND NOT (a.topics && $6)
+        AND NOT (coalesce(a.feed_id, 0) = ANY($10::int[]))
     ), s AS (
       SELECT m.*, cardinality($2::text[]) AS n,
              (m.in_topic OR (cardinality($2::text[]) > 0 AND m.th = cardinality($2::text[]))) AS in_title,
@@ -85,7 +86,7 @@ export async function searchArticles({ vec, words = [], alts = {}, topic = null,
              + ${FRESH_BONUS} * power(0.5, extract(epoch FROM now() - published_at) / ${FRESH_HALF_LIFE_S}) DESC,
              published_at DESC
     LIMIT $8`,
-    [toSql(vec), patternsFor(words, alts), String(days), langs, hiddenSources, hiddenTopics, minSim, limit, topic]);
+    [toSql(vec), patternsFor(words, alts), String(days), langs, hiddenSources, hiddenTopics, minSim, limit, topic, offFeeds]);
   return rows;
 }
 

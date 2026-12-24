@@ -179,3 +179,52 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS notify_max int NOT NULL DEFAULT 4;
 ALTER TABLE users ALTER COLUMN notify_max SET DEFAULT 5;
 -- Breaking-news alerts can be switched off on their own.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS breaking_alerts boolean NOT NULL DEFAULT true;
+
+-- ───────── Advanced settings: feeds you switch off, feeds you add, outlets you rank ─────────
+-- Feeds added by a user (custom) live beside the built-in list; syncing feeds.json never touches them.
+ALTER TABLE feeds ADD COLUMN IF NOT EXISTS title text;
+ALTER TABLE feeds ADD COLUMN IF NOT EXISTS custom boolean NOT NULL DEFAULT false;
+ALTER TABLE feeds ADD COLUMN IF NOT EXISTS added_by uuid REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE feeds ADD COLUMN IF NOT EXISTS added_at timestamptz;
+-- A user's switch for one feed. Built-in feeds are on unless a row says enabled=false; added feeds
+-- are off unless a row says enabled=true (the person who adds one gets that row). A feed nobody
+-- has on isn't fetched.
+CREATE TABLE IF NOT EXISTS user_feeds (
+  user_id  uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  feed_id  int NOT NULL REFERENCES feeds(id) ON DELETE CASCADE,
+  enabled  boolean NOT NULL,
+  PRIMARY KEY (user_id, feed_id)
+);
+CREATE INDEX IF NOT EXISTS user_feeds_feed_idx ON user_feeds (feed_id);
+CREATE INDEX IF NOT EXISTS articles_feed_idx ON articles (feed_id);
+-- An outlet's place in a user's feed: -1 Less, 1 More, 2 Top (Normal = no row). Hide is
+-- user_profiles.hidden_sources, as from a story's ⋯ menu.
+CREATE TABLE IF NOT EXISTS user_publishers (
+  user_id    uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  publisher  text NOT NULL,
+  position   smallint NOT NULL CHECK (position IN (-1, 1, 2)),
+  PRIMARY KEY (user_id, publisher)
+);
+-- How much measured publisher trust counts in the feed (applied once there are 30 days of history).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS trust text NOT NULL DEFAULT 'light';
+
+-- ───────── Publisher record ─────────
+-- One row per outlet, language and day, summed up before articles are pruned (14 days), so trust
+-- can use a rolling year. A day is recorded once it is 2 days old (time for others to cover it).
+--   stories      articles published that day
+--   shared       stories first published that day that 3+ outlets in the language covered, with this outlet among them
+--   firsts       …of which this outlet was among the first two to publish
+--   copies       articles that are a near-verbatim copy (≥ 0.98) of another outlet's earlier article
+--   sensational  headlines ending in ?/!, with 2+ shouted words, or teaser phrases
+CREATE TABLE IF NOT EXISTS publisher_daily (
+  day          date NOT NULL,
+  publisher    text NOT NULL,
+  lang         text NOT NULL,
+  stories      int NOT NULL DEFAULT 0,
+  shared       int NOT NULL DEFAULT 0,
+  firsts       int NOT NULL DEFAULT 0,
+  copies       int NOT NULL DEFAULT 0,
+  sensational  int NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, publisher, lang)
+);
+CREATE TABLE IF NOT EXISTS publisher_days (day date PRIMARY KEY, recorded_at timestamptz NOT NULL DEFAULT now());

@@ -96,6 +96,25 @@ by several outlets is one card.
   from the hand-tuned weights only when it measurably beats them.
 - **Your interests page** — see what it learned, change languages, unhide things, or reset everything.
 
+**Advanced settings** (*Your interests → Advanced settings*)
+- **Publishers** — five steps for any outlet: *Hide*, *Less*, *Normal*, *More*, *Top*. On a real
+  feed, *More* took an outlet from 0–2 stories in the top 50 to 3–5, *Top* to about 13 (one
+  outlet per three cards still applies), *Less* to none. Your choice always beats the learned ranking.
+- **Feeds** — switch any of the 270 feeds off; its stories leave your feed, search and
+  notifications. A feed nobody on the computer has on isn't fetched.
+- **Add an RSS feed** — paste a feed or a site's address; Newsdesk finds the feed, shows its name,
+  language, how much it publishes and its latest headlines before you add it, and says when the
+  same stories already come from a feed in the list. It's on for you and listed (off) for others
+  on the computer. Addresses on this computer or the local network are refused (checked after DNS
+  and on every redirect), as are feeds over 5 MB or slower than 15 s; up to 50 per person.
+- **Publisher trust** (*Off · Light · Strong*, coming in a later update) — Newsdesk now keeps a
+  daily record per outlet: how often it is among the first to report a story that 3+ outlets in
+  its language cover, how many of its stories are near-verbatim copies of another outlet's
+  earlier one, and how many headlines are sensational. Articles are still deleted after 14 days;
+  the record keeps 400 days. Once there are 30 days, trust will lift outlets that are often first
+  and mostly original, by at most 10% on *Light*. It measures behaviour, not politics: there is no
+  left/right score.
+
 **Notifications — only when it's sure**
 - **Up to 5 a day** by default — choose 1–10 under *Your interests*; the times spread between 08:00
   and 21:00 your time — and only for a fresh story that
@@ -295,7 +314,7 @@ Simulators create real users in your database; delete them afterwards.
 Ideas, not promises. Each is a good first contribution:
 
 - More languages (the language model already supports about 100)
-- OPML import and per-user custom feeds
+- OPML import (adding feeds one by one is in *Advanced settings*)
 - AppImage, Flatpak and rpm packages
 - An installable mobile web app (PWA) with offline reading
 - A topic timeline that follows one story over several days (an attempt to group the same event
@@ -305,7 +324,8 @@ Ideas, not promises. Each is a good first contribution:
 
 - Everything runs on your machine. There is no analytics and no third-party API; the language
   model runs locally. Newsdesk fetches the feeds and, for feeds without photos, the article page's
-  share picture — nothing about you is sent.
+  share picture — nothing about you is sent. Feeds you add are fetched through a guard that never
+  connects to this computer or your local network.
 - Your reading history lives in your own database. *Your interests → Reset my history* deletes it.
 - The bundled Postgres uses trust authentication and, like the web app, listens on
   **127.0.0.1 only**. Don't expose either to a network without adding authentication first.

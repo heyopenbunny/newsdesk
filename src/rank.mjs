@@ -17,6 +17,7 @@ import { learnedScore } from './ranker-model.mjs';
 import { terms, jsWordRegex } from './search.mjs';
 import { otherScript } from './suggest.mjs';
 import { CALM_THRESHOLD } from './calm.mjs';
+import { offFeedIds, publisherPositions } from './feeds.mjs';
 
 const WINDOW_DAYS = 7;
 const PER_DAY = 150;
@@ -70,12 +71,18 @@ const SAVED_BOOST = 0.35, SAVED_BOOST_LEARNED = 1.2;
 // fuel-price cut). It gets a modest lift, even outside the user's interests. Alerts use 10+ in 1 hour.
 const BREAKING_RULES = [[7, 60], [10, 120]], BREAKING_FOR_H = 6;
 const BREAKING_BOOST = 0.15, BREAKING_BOOST_LEARNED = 0.6;
-const LIFTS = new Set(['saved', 'breaking']);        // added on top: the learned model never saw these
+// The user's step for an outlet (Advanced settings → Publishers): Less / More / Top. A day's top 50
+// sit in a band ~0.25 wide. Measured on a real feed: More took two outlets from 0 and 2 stories in
+// the top 50 to 3 and 5, Top to 13 each (the one-outlet-in-three-cards rule caps it), Less from 5
+// to 0. Scaled like the other lifts when the learned ranker is active.
+const OUTLET_LIFT = { '-1': -0.15, 1: 0.07, 2: 0.2 }, OUTLET_LEARNED_SCALE = SAVED_BOOST_LEARNED / SAVED_BOOST;
+const LIFTS = new Set(['saved', 'breaking', 'outlet']);        // added on top: the learned model never saw these
 function score(parts) {
   const learned = learnedScore(parts);
   const base = learned ?? Object.entries(parts).reduce((a, [k, v]) => a + (LIFTS.has(k) ? 0 : v), 0);
   return base + (parts.saved || 0) * (learned == null ? SAVED_BOOST : SAVED_BOOST_LEARNED)
-    + (parts.breaking || 0) * (learned == null ? BREAKING_BOOST : BREAKING_BOOST_LEARNED);
+    + (parts.breaking || 0) * (learned == null ? BREAKING_BOOST : BREAKING_BOOST_LEARNED)
+    + (parts.outlet || 0) * (learned == null ? 1 : OUTLET_LEARNED_SCALE);
 }
 // Stories breaking now: cluster id → { outlets, firstAt }. rules: [[min outlets, within minutes], …],
 // any one is enough. An outlet's "first" publication is over the story's whole history, so follow-ups
@@ -118,7 +125,7 @@ async function buildFeed(user, tzMin) {
   // shared) in the last 14 days, weighted by how much. A single averaged vector sits *between* two
   // interests (cricket + AI) and matches neither; the nearest centroid matches each.
   const cents = await interestCentroids(user.id);
-  const breaking = await breakingNow();
+  const [breaking, offFeeds, positions] = await Promise.all([breakingNow(), offFeedIds(user.id), publisherPositions(user.id)]);
   // Saved searches ("Sooryavanshi", "Delhi air"): stories that match get a boost and say why.
   const { rows: saved } = await q(`SELECT query, vec::text AS v FROM saved_searches WHERE user_id = $1 ORDER BY created_at`, [user.id]);
   // Each word as one regex covering its other-script spellings too (Sooryavanshi ↔ सूर्यवंशी).
@@ -155,6 +162,7 @@ async function buildFeed(user, tzMin) {
   params.push(centsParam);
   params.push(saved.length ? JSON.stringify(saved.map((x) => ({ v: x.v }))) : null);
   params.push(user.calm ? CALM_THRESHOLD : null);     // calm mode: leave distressing stories out
+  params.push(offFeeds);                              // feeds this user switched off ($10)
   const { rows } = await q(`
     WITH cents AS MATERIALIZED (SELECT c.v::vector AS v, c.w FROM json_to_recordset(coalesce($7::json, '[]'::json)) AS c(v text, w float)),
          sq AS MATERIALIZED (SELECT ord, (x->>'v')::vector AS v FROM json_array_elements(coalesce($8::json, '[]'::json)) WITH ORDINALITY AS t(x, ord))
@@ -175,7 +183,8 @@ async function buildFeed(user, tzMin) {
       AND a.lang = ANY($1)
       AND NOT (a.publisher = ANY($2))
       AND NOT (a.topics && $3)
-      AND ($9::real IS NULL OR coalesce(a.distress, 0) < $9)`, params);
+      AND ($9::real IS NULL OR coalesce(a.distress, 0) < $9)
+      AND NOT (coalesce(a.feed_id, 0) = ANY($10::int[]))`, params);
 
   const candidates = rows.filter((r) => !r.clicked && !readClusters.has(String(r.cluster_id)));
   // Saved searches, words: names embed poorly ("Sooryavanshi" stories sit at 0.83–0.87), so a story
@@ -216,6 +225,8 @@ async function buildFeed(user, tzMin) {
     };
     r.parts = parts;
     if (breaking.has(String(r.cluster_id))) parts.breaking = 1;
+    const step = positions.get(r.publisher);
+    if (step) parts.outlet = OUTLET_LIFT[step] || 0;
     savedMatch(r);
     rescore(r);
   }
@@ -323,7 +334,7 @@ async function buildFeed(user, tzMin) {
 function reason(r, followed) {
   if (r.explore) return 'Something new for you';
   if (r.parts.saved >= 0.5 && r.savedQuery) return `Matches your search “${r.savedQuery}”`;
-  const best = Object.entries(r.parts).filter(([k]) => !['seen', 'fresh', 'readAlready', 'saved', 'breaking'].includes(k)).sort((a, b) => b[1] - a[1])[0];
+  const best = Object.entries(r.parts).filter(([k]) => !['seen', 'fresh', 'readAlready', 'saved', 'breaking', 'outlet'].includes(k)).sort((a, b) => b[1] - a[1])[0];
   const topic = topicLabel[r.topics[0]] || r.topics[0];
   const followedTopic = topicLabel[r.topics.find((t) => followed.has(t))] || topic;
   switch (best?.[0]) {

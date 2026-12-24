@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import pLimit from 'p-limit';
 import { q, migrate, toSql, pool } from './db.mjs';
 import { fetchText, parseFeed, pagePhoto } from './feed-parse.mjs';
+import { safeFetchText } from './safe-fetch.mjs';
+import { recordPublisherDays } from './publisher-stats.mjs';
 import { distressScore } from './calm.mjs';
 import { asArr } from './vec.mjs';
 import { embed } from './embed.mjs';
@@ -34,18 +36,21 @@ function canonical(u) {
 export async function syncFeeds() {
   const feeds = JSON.parse(fs.readFileSync(new URL('../feeds/feeds.json', import.meta.url), 'utf8'));
   for (const f of feeds) {
-    await q(`INSERT INTO feeds (url, publisher, lang, country, category, active)
-             VALUES ($1,$2,$3,$4,$5,true)
-             ON CONFLICT (url) DO UPDATE SET publisher=$2, lang=$3, country=$4, category=$5, active=true`,
-      [f.url, f.publisher, f.lang, f.country, f.category]);
+    await q(`INSERT INTO feeds (url, publisher, lang, country, category, title, active)
+             VALUES ($1,$2,$3,$4,$5,$6,true)
+             ON CONFLICT (url) DO UPDATE SET publisher=$2, lang=$3, country=$4, category=$5, title=$6, active=true, custom=false`,
+      [f.url, f.publisher, f.lang, f.country, f.category, f.title || null]);
   }
-  await q(`UPDATE feeds SET active=false WHERE NOT (url = ANY($1))`, [feeds.map((f) => f.url)]);
+  // Feeds people added (custom) are theirs: the built-in list never switches them off.
+  await q(`UPDATE feeds SET active=false WHERE NOT custom AND NOT (url = ANY($1))`, [feeds.map((f) => f.url)]);
   return feeds.length;
 }
 
 export async function fetchFeed(feed) {
   try {
-    const res = await fetchText(feed.url, { etag: feed.etag, lastModified: feed.last_modified });
+    // A feed someone added is fetched through the guard that keeps typed-in addresses off this
+    // computer and the local network (also when it later redirects).
+    const res = await (feed.custom ? safeFetchText : fetchText)(feed.url, { etag: feed.etag, lastModified: feed.last_modified });
     if (res.status === 304) {
       await q(`UPDATE feeds SET last_fetched_at=now(), last_ok_at=now(), error_count=0 WHERE id=$1`, [feed.id]);
       return 0;
@@ -76,7 +81,14 @@ export async function fetchFeed(feed) {
 }
 
 export async function fetchAll() {
-  const { rows: feeds } = await q(`SELECT * FROM feeds WHERE active ORDER BY last_fetched_at NULLS FIRST`);
+  // Only feeds someone has on: a built-in feed unless every user switched it off, an added feed
+  // while at least one user has it on.
+  const { rows: feeds } = await q(`
+    SELECT f.* FROM feeds f WHERE f.active AND CASE
+      WHEN f.custom THEN EXISTS (SELECT 1 FROM user_feeds uf WHERE uf.feed_id = f.id AND uf.enabled)
+      ELSE NOT EXISTS (SELECT 1 FROM users) OR EXISTS (SELECT 1 FROM users u WHERE NOT EXISTS (
+        SELECT 1 FROM user_feeds uf WHERE uf.feed_id = f.id AND uf.user_id = u.id AND NOT uf.enabled)) END
+    ORDER BY f.last_fetched_at NULLS FIRST`);
   // Politeness: one request at a time per site, 2 s apart (a burst of a site's feeds from one
   // machine trips bot checks, e.g. The Guardian's); up to 12 sites in parallel.
   const bySite = new Map();
@@ -187,8 +199,9 @@ export async function dropGenericImages() {
 // newest first, one request per site at a time (1 s apart), at most 40 pages per site per cycle.
 export async function fillPagePhotos({ perSite = 40 } = {}) {
   // Also stories whose feed photo is too small to show (CBS sends 60×60 thumbnails).
-  const { rows } = await q(`SELECT id, url FROM articles WHERE (image IS NULL OR (image_checked AND image_w < 300)) AND NOT page_checked
-                            AND published_at > now() - interval '2 days' ORDER BY published_at DESC LIMIT 3000`);
+  const { rows } = await q(`SELECT a.id, a.url, coalesce(f.custom, false) AS custom FROM articles a LEFT JOIN feeds f ON f.id = a.feed_id
+                            WHERE (a.image IS NULL OR (a.image_checked AND a.image_w < 300)) AND NOT a.page_checked
+                            AND a.published_at > now() - interval '2 days' ORDER BY a.published_at DESC LIMIT 3000`);
   const bySite = new Map();
   for (const r of rows) {
     let h; try { h = new URL(r.url).host; } catch { continue; }
@@ -202,7 +215,8 @@ export async function fillPagePhotos({ perSite = 40 } = {}) {
       if (i) await new Promise((r) => setTimeout(r, 1000));
       const r = list[i];
       let img = null;
-      try { const res = await fetchText(r.url, { timeoutMs: 8000 }); img = pagePhoto(res.text || '', res.url || r.url); } catch {}
+      // Story links from an added feed are typed-in addresses too: fetched through the guard.
+      try { const res = await (r.custom ? safeFetchText : fetchText)(r.url, { timeoutMs: 8000 }); img = pagePhoto(res.text || '', res.url || r.url); } catch {}
       if (img) found++;
       await q(`UPDATE articles SET page_checked = true, image = coalesce($2, image), image_checked = CASE WHEN $2::text IS NULL THEN image_checked ELSE false END WHERE id = $1`, [r.id, img]);
     }
@@ -240,6 +254,8 @@ export async function cycle() {
   const dz = await fillDistress();
   if (dz) log(`calm-mode scores: ${dz}`);
   await refreshPopularity();
+  // Sum up settled days per outlet before their articles are pruned (the publisher record).
+  try { const d = await recordPublisherDays(); if (d) log(`publisher record: ${d} day(s) added`); } catch (err) { log('publisher record failed', err.message); }
   const p = await prune();
   log(`embedded ${e}, pruned ${p}, cycle ${((Date.now() - t) / 1000).toFixed(0)}s`);
   try { const n = await runNotifications(); if (n) log(`notifications sent: ${n}`); } catch (err) { log('notifications failed', err.message); }

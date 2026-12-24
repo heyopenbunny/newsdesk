@@ -16,6 +16,7 @@ import { TOPICS } from './topics.mjs';
 import { dataPath } from './paths.mjs';
 import { breakingNow } from './rank.mjs';
 import { CALM_THRESHOLD } from './calm.mjs';
+import { offFeedIds } from './feeds.mjs';
 
 // How many a day is the user's choice (1–10, default 5). The times are spread evenly between 08:00
 // and 21:00 local (5 → 08:00, 11:15, 14:30, 17:45, 21:00); breaking alerts count toward the number.
@@ -179,8 +180,9 @@ export async function considerUser(user, { now = new Date(), force = false, dryR
       -- one notification per story: not another outlet's version of one already sent (breaking too)
       AND a.cluster_id NOT IN (SELECT b.cluster_id FROM notified n JOIN articles b ON b.id = n.id)
       AND a.cluster_id NOT IN (SELECT cluster_id FROM readc)
-      AND ($9::real IS NULL OR coalesce(a.distress, 0) < $9)          -- calm mode`,
-    [user.id, centsJson, FRESH_H, user.langs, strongTopics, p.hiddenTopics, p.hiddenSources, badSources, user.calm ? CALM_THRESHOLD : null]);
+      AND ($9::real IS NULL OR coalesce(a.distress, 0) < $9)          -- calm mode
+      AND NOT (coalesce(a.feed_id, 0) = ANY($10::int[]))              -- feeds the user switched off`,
+    [user.id, centsJson, FRESH_H, user.langs, strongTopics, p.hiddenTopics, p.hiddenSources, badSources, user.calm ? CALM_THRESHOLD : null, await offFeedIds(user.id)]);
 
   const passing = cands
     .filter((c) => c.sim >= bar && (c.sim_read ?? 0) < 0.86)
@@ -261,10 +263,11 @@ export async function considerBreaking(user, breaking, { now = new Date(), dryRu
     WHERE a.cluster_id = ANY($1::bigint[]) AND a.lang = ANY($2) AND a.image IS NOT NULL
       AND NOT (a.topics && $3) AND NOT (a.publisher = ANY($4))
       AND ($5::real IS NULL OR coalesce(a.distress, 0) < $5)
+      AND NOT (coalesce(a.feed_id, 0) = ANY($7::int[]))
       AND NOT EXISTS (SELECT 1 FROM notifications n JOIN articles b ON b.id = ANY(n.article_id || n.extra_ids) WHERE n.user_id = $6 AND b.cluster_id = a.cluster_id)
       AND NOT EXISTS (SELECT 1 FROM events e JOIN articles b ON b.id = e.article_id WHERE e.user_id = $6 AND b.cluster_id = a.cluster_id AND e.type IN ('click', 'dwell'))
     ORDER BY a.cluster_id, a.published_at`,
-    [clusters, user.langs, p.hiddenTopics, p.hiddenSources, user.calm ? CALM_THRESHOLD : null, user.id]);
+    [clusters, user.langs, p.hiddenTopics, p.hiddenSources, user.calm ? CALM_THRESHOLD : null, user.id, await offFeedIds(user.id)]);
   if (!rows.length) return { skip: 'breaking stories are hidden, read, already sent, or not in the user\'s languages' };
   const top = rows.sort((a, b) => breaking.get(String(b.cluster_id)).outlets - breaking.get(String(a.cluster_id)).outlets)[0];
   const outlets = breaking.get(String(top.cluster_id)).outlets;

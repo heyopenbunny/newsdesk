@@ -15,6 +15,9 @@ import { TOPICS, TOPIC_IDS } from './topics.mjs';
 import { LANGUAGES, LANG_IDS } from './languages.mjs';
 import { authUser, registerAuthRoutes } from './auth.mjs';
 import { vapidKeys, markOpened, slotsFor, readiness, MIN_PER_DAY, MAX_PER_DAY_CHOICE } from './notify.mjs';
+import { offFeedIds, listFeeds, setFeedOn, previewFeed, addFeed, removeFeed, listPublishers, setPublisherPosition, advancedSummary, TRUST_LEVELS } from './feeds.mjs';
+import { FetchRefused } from './safe-fetch.mjs';
+import { fetchFeed } from './ingest.mjs';
 
 const PORT = Number(process.env.PORT || 4600);
 const EVENT_TYPES = new Set(['impression', 'click', 'dwell', 'like', 'dislike', 'save', 'unsave', 'share', 'hide_source', 'hide_topic']);
@@ -55,11 +58,11 @@ app.get('/api/search', async (req, reply) => {
   if (!u) return reply.code(404).send({ error: 'unknown user' });
   let text = cleanQuery(req.query.q);
   if ([...text].length < 2) return { items: [], saved: null, topic: null };
-  const p = await loadProfile(u.id);
+  const [p, offFeeds] = await Promise.all([loadProfile(u.id), offFeedIds(u.id)]);
   // Names also match in the other script the user reads (Sooryavanshi ↔ सूर्यवंशी).
   const altsFor = async (ws) => Object.fromEntries(await Promise.all(ws.map(async (w) => [w, await otherScript(w, u.langs)])));
   const run = async (t) => searchArticles({ vec: await queryVec(t), words: terms(t), alts: await altsFor(terms(t)), topic: topicFor(t, TOPICS), langs: u.langs,
-    hiddenSources: p.hiddenSources, hiddenTopics: p.hiddenTopics, limit: Math.min(60, Math.max(1, Math.trunc(Number(req.query.limit)) || 30)) });
+    hiddenSources: p.hiddenSources, hiddenTopics: p.hiddenTopics, offFeeds, limit: Math.min(60, Math.max(1, Math.trunc(Number(req.query.limit)) || 30)) });
   let items = await run(text), correctedFrom = null;
   // A likely misspelling ("sooryavansi", "anthropik": a word no headline uses, a few letters from
   // one that many do): show the corrected search when it finds at least as much.
@@ -141,9 +144,10 @@ app.get('/api/related', async (req, reply) => {
         AND a.lang = ANY($2) AND NOT (a.publisher = ANY($3)) AND NOT (a.topics && $4)
         AND NOT EXISTS (SELECT 1 FROM events e WHERE e.user_id = $5 AND e.article_id = a.id AND e.type IN ('click', 'dwell', 'dislike'))
         AND ($8::real IS NULL OR coalesce(a.distress, 0) < $8)          -- calm mode
+        AND NOT (coalesce(a.feed_id, 0) = ANY($9::int[]))               -- feeds the user switched off
       ORDER BY a.cluster_id, a.embedding <=> src.embedding
     ) x WHERE x.sim BETWEEN $6 AND $7 ORDER BY x.sim DESC LIMIT 3`,
-    [req.query.id, u.langs, p.hiddenSources, p.hiddenTopics, u.id, RELATED_MIN, RELATED_MAX, u.calm ? CALM_THRESHOLD : null]);
+    [req.query.id, u.langs, p.hiddenSources, p.hiddenTopics, u.id, RELATED_MIN, RELATED_MAX, u.calm ? CALM_THRESHOLD : null, await offFeedIds(u.id)]);
   return { items: rows.map(({ sim, ...it }) => it) };
 });
 const RELATED_MIN = 0.86, RELATED_MAX = 0.91;   // related, not the same story reworded (0.84–0.86 was mostly loose: 'grants to newlyweds' for a court ruling)
@@ -229,10 +233,83 @@ app.patch('/api/users/:id', async (req, reply) => {
   if (typeof req.body?.breakingAlerts === 'boolean') await q(`UPDATE users SET breaking_alerts=$2 WHERE id=$1`, [u.id, req.body.breakingAlerts]);
   if (Number.isInteger(req.body?.notifyPerDay)) await q(`UPDATE users SET notify_max=$2 WHERE id=$1`, [u.id, Math.min(MAX_PER_DAY_CHOICE, Math.max(MIN_PER_DAY, req.body.notifyPerDay))]);
   if (typeof req.body?.calm === 'boolean') await q(`UPDATE users SET calm=$2 WHERE id=$1`, [u.id, req.body.calm]);
+  if (TRUST_LEVELS.includes(req.body?.trust)) await q(`UPDATE users SET trust=$2 WHERE id=$1`, [u.id, req.body.trust]);
   if (req.body?.unhide) await q(`UPDATE user_profiles SET hidden_topics='{}', hidden_sources='{}' WHERE user_id=$1`, [u.id]);
   // Unhide one topic or source: { unhideTopic: 'ai' } / { unhideSource: 'The Hindu' }.
   if (typeof req.body?.unhideTopic === 'string') await q(`UPDATE user_profiles SET hidden_topics = array_remove(hidden_topics, $2) WHERE user_id=$1`, [u.id, req.body.unhideTopic]);
   if (typeof req.body?.unhideSource === 'string') await q(`UPDATE user_profiles SET hidden_sources = array_remove(hidden_sources, $2) WHERE user_id=$1`, [u.id, req.body.unhideSource]);
+  return { ok: true };
+});
+
+// ───────── Advanced settings: publishers, feeds, added feeds ─────────
+const FEED_ID = /^\d{1,9}$/;
+const POSITION_NAMES = new Set(['hide', 'less', 'normal', 'more', 'top']);
+app.get('/api/users/:id/advanced', async (req, reply) => {
+  const u = await getUser(req.params.id, req);
+  if (!u) return reply.code(404).send({ error: 'unknown user' });
+  return advancedSummary(u.id);
+});
+app.get('/api/users/:id/publishers', async (req, reply) => {
+  const u = await getUser(req.params.id, req);
+  if (!u) return reply.code(404).send({ error: 'unknown user' });
+  return { items: await listPublishers(u.id) };
+});
+app.put('/api/users/:id/publishers', async (req, reply) => {
+  const u = await getUser(req.params.id, req);
+  if (!u) return reply.code(404).send({ error: 'unknown user' });
+  const publisher = typeof req.body?.publisher === 'string' ? req.body.publisher.trim().slice(0, 200) : '';
+  if (!publisher || !POSITION_NAMES.has(req.body?.position)) return reply.code(400).send({ error: 'publisher and position (hide, less, normal, more, top) needed' });
+  await setPublisherPosition(u.id, publisher, req.body.position);
+  return { ok: true };
+});
+app.get('/api/users/:id/feeds', async (req, reply) => {
+  const u = await getUser(req.params.id, req);
+  if (!u) return reply.code(404).send({ error: 'unknown user' });
+  return { items: await listFeeds(u.id) };
+});
+app.put('/api/users/:id/feeds/:feed', async (req, reply) => {
+  const u = await getUser(req.params.id, req);
+  if (!u) return reply.code(404).send({ error: 'unknown user' });
+  if (!FEED_ID.test(String(req.params.feed)) || typeof req.body?.on !== 'boolean') return reply.code(400).send({ error: 'feed id and on (true/false) needed' });
+  if (!(await setFeedOn(u.id, Number(req.params.feed), req.body.on))) return reply.code(404).send({ error: 'no such feed' });
+  return { ok: true };
+});
+// Adding a feed fetches an address the user typed: one check at a time per user, and every fetch
+// goes through the guard in safe-fetch.mjs (no addresses on this computer or the local network).
+const feedChecks = new Set();
+async function oneAtATime(userId, reply, fn) {
+  if (feedChecks.has(userId)) return reply.code(429).send({ error: 'Still checking the last address — try again in a moment.' });
+  feedChecks.add(userId);
+  try { return await fn(); }
+  catch (e) {
+    if (e instanceof FetchRefused) return reply.code(422).send({ error: e.message });
+    console.error('feed check:', e.message);
+    return reply.code(502).send({ error: "Couldn't check that address right now." });
+  } finally { feedChecks.delete(userId); }
+}
+app.post('/api/users/:id/feeds/preview', async (req, reply) => {
+  const u = await getUser(req.params.id, req);
+  if (!u) return reply.code(404).send({ error: 'unknown user' });
+  return oneAtATime(u.id, reply, () => previewFeed(req.body?.url));
+});
+app.post('/api/users/:id/feeds', async (req, reply) => {
+  const u = await getUser(req.params.id, req);
+  if (!u) return reply.code(404).send({ error: 'unknown user' });
+  return oneAtATime(u.id, reply, async () => {
+    const r = await addFeed(u.id, { url: req.body?.url, lang: req.body?.lang, title: req.body?.title });
+    // Fetch it straight away so its stories are there by the collector's next pass.
+    if (!r.existed) {
+      const { rows: [f] } = await q(`SELECT * FROM feeds WHERE id = $1`, [r.id]);
+      if (f) fetchFeed(f).catch(() => {});
+    }
+    return r;
+  });
+});
+app.delete('/api/users/:id/feeds/:feed', async (req, reply) => {
+  const u = await getUser(req.params.id, req);
+  if (!u) return reply.code(404).send({ error: 'unknown user' });
+  if (!FEED_ID.test(String(req.params.feed))) return reply.code(400).send({ error: 'bad feed id' });
+  if (!(await removeFeed(u.id, Number(req.params.feed)))) return reply.code(404).send({ error: 'only a feed you added can be removed' });
   return { ok: true };
 });
 
