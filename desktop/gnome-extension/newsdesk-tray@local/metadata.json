@@ -2,6 +2,8 @@
   "uuid": "newsdesk-tray@local",
   "name": "Newsdesk tray",
   "description": "Panel icon for the Newsdesk popup: left-click opens it above the icon, right-click shows its menu.",
-  "shell-version": ["46"],
-  "version": 7
+  "shell-version": [
+    "46"
+  ],
+  "version": 8
 }
