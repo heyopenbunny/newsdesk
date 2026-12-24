@@ -1,6 +1,6 @@
 {
   "name": "discover-desk",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "description": "Newsdesk in a phone-sized desktop popup above the panel",
   "main": "main.js",
   "private": true,
