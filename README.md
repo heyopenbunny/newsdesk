@@ -66,7 +66,7 @@ by several outlets is one card.
   themselves as you scroll; there is no "Load more" button.
 - **One card per story** — "+12 sources" instead of the same headline twelve times; the same
   event told differently is kept apart in the feed, so it doesn't repeat itself.
-- **Breaking** — a story 7+ outlets publish within an hour gets a red BREAKING line for six hours.
+- **Breaking** — a story 7+ outlets publish within two hours gets a red BREAKING line for six hours.
 - **Only sharp photos** — stories without a photo, or with a blurry thumbnail, are left out; the big
   lead card only uses photos at least 640px wide.
 - **Fast, clean reading** in the desktop popup — stories open instantly with a preview, ads and

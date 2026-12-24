@@ -67,7 +67,9 @@ const SAVED_BOOST = 0.35, SAVED_BOOST_LEARNED = 1.2;
 // Backtested on 30 h of stored news: ~3 a day, all big (Clint Eastwood's death: 15 outlets in an
 // hour; SpaceX booster catch; Trump–Eisenkot; India captain named). At 6 outlets smaller news joins
 // (~7 a day); at 4 it's noise. It gets a modest lift, even outside the user's interests.
-const BREAKING_OUTLETS = 7, BREAKING_WINDOW_MIN = 60, BREAKING_FOR_H = 6;
+// The label: 7+ outlets within 2 hours (1 hour caught ~3 English stories a week and missed ones that
+// build a little slower, e.g. the SpaceX double catch). Alerts keep their own stricter 1-hour window.
+const BREAKING_OUTLETS = 7, BREAKING_WINDOW_MIN = 120, BREAKING_FOR_H = 6;
 const BREAKING_BOOST = 0.15, BREAKING_BOOST_LEARNED = 0.6;
 const LIFTS = new Set(['saved', 'breaking']);        // added on top: the learned model never saw these
 function score(parts) {
@@ -77,17 +79,17 @@ function score(parts) {
     + (parts.breaking || 0) * (learned == null ? BREAKING_BOOST : BREAKING_BOOST_LEARNED);
 }
 // Stories breaking now: cluster id → { outlets: most outlets within one hour, firstAt }.
-export async function breakingNow(minOutlets = BREAKING_OUTLETS) {
+export async function breakingNow(minOutlets = BREAKING_OUTLETS, windowMin = BREAKING_WINDOW_MIN) {
   const { rows } = await q(`
     WITH firsts AS (            -- when each outlet first published each story
       SELECT cluster_id, publisher, min(published_at) AS t FROM articles
       WHERE published_at > now() - interval '${BREAKING_FOR_H + 1} hours' GROUP BY 1, 2),
     bursts AS (
       SELECT f1.cluster_id, f1.t, count(DISTINCT f2.publisher) AS outlets
-      FROM firsts f1 JOIN firsts f2 ON f2.cluster_id = f1.cluster_id AND f2.t BETWEEN f1.t AND f1.t + interval '${BREAKING_WINDOW_MIN} minutes'
+      FROM firsts f1 JOIN firsts f2 ON f2.cluster_id = f1.cluster_id AND f2.t BETWEEN f1.t AND f1.t + make_interval(mins => $2)
       GROUP BY 1, 2)
     SELECT cluster_id, max(outlets)::int AS outlets, min(t) AS first_at FROM bursts
-    WHERE outlets >= $1 AND t > now() - interval '${BREAKING_FOR_H} hours' GROUP BY 1`, [minOutlets]);
+    WHERE outlets >= $1 AND t > now() - interval '${BREAKING_FOR_H} hours' GROUP BY 1`, [minOutlets, windowMin]);
   return new Map(rows.map((r) => [String(r.cluster_id), { outlets: r.outlets, firstAt: r.first_at }]));
 }
 const rescore = (r) => { r.score = score(r.parts); };

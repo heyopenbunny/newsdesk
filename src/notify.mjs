@@ -284,7 +284,7 @@ export async function considerBreaking(user, breaking, { now = new Date(), dryRu
 // Called from the ingest loop after each fetch: everyone whose slot is open, then breaking alerts.
 export async function runNotifications({ now = new Date() } = {}) {
   const { rows: users } = await q(`SELECT id, tz, langs, calm, notify_max, breaking_alerts FROM users WHERE notify_enabled`);
-  const breaking = await breakingNow(ALERT_OUTLETS);
+  const breaking = await breakingNow(ALERT_OUTLETS, 60);           // alerts: within one hour
   let sent = 0;
   for (const u of users) {
     if (!openSlot(u.tz, now, u.notify_max)) continue;
