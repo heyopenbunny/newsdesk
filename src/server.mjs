@@ -368,7 +368,7 @@ async function measureLeadPhotos(items) {
       if (s2 && (!size || s2.w > size.w)) { url = better; size = s2; }
     }
     if (!size) return;                                   // unknown: leave it for the collector
-    it.image = url; it.imageW = size.w;
+    it.image = url; it.imageW = size.w; it.imageH = size.h;
     if (size.w < MIN_W || size.h < MIN_H) drop.add(it);
     await q(`UPDATE articles SET image=$2, image_w=$3, image_h=$4, image_checked=true WHERE id=$1`, [it.id, url, size.w, size.h]);
   }));

@@ -532,17 +532,22 @@ function card(item, lead) {
     onload: (e) => {
       const im = e.target;
       if (im.naturalWidth < MIN_W || im.naturalHeight < MIN_H) { if (visibleSince.has(item.id)) settleCard(item.id); impressionObserver.unobserve(el); el.remove(); return; }
+      if (lead && !shapeKnown) im.closest('.img-wrap').style.aspectRatio = leadShape(im.naturalWidth, im.naturalHeight);
       im.classList.add('loaded');
     },
     // A story whose photo won't load is dropped, like stories without one.
     onerror: () => { if (visibleSince.has(item.id)) settleCard(item.id); impressionObserver.unobserve(el); el.remove(); },
   });
   const title = h('h3', { class: 'card-title', lang: item.lang, text: item.title });
+  // The big photo keeps its own shape, from wide (2:1) up to square; taller photos are cropped from
+  // the top. Known sizes reserve the space up front; unknown ones settle when the photo loads.
+  const shapeKnown = !!(item.imageW && item.imageH);
+  const wrapStyle = lead && shapeKnown ? `aspect-ratio: ${leadShape(item.imageW, item.imageH)}` : null;
   const explore = item.reason === 'Something new for you';
   const el = h('article', { class: `card ${lead ? 'lead' : 'row'}${seen.has(String(item.id)) ? ' seen' : ''}`, 'data-id': item.id },
     lead
       ? h('a', { class: 'card-link', href: url, target: '_blank', rel: 'noopener noreferrer', onclick: onClick, onpointerdown: warmUp, onpointerenter: hoverIntent, onpointerleave: () => clearTimeout(hoverTimer) },
-          h('div', { class: 'img-wrap' }, image,
+          h('div', { class: 'img-wrap', style: wrapStyle }, image,
             h('div', { class: 'overlay' }, item.breaking ? h('span', { class: 'breaking', text: 'Breaking' }) : null, h('span', { class: 'pub', text: item.publisher }), when())),
           h('div', { class: 'body' }, title, usefulSummary(item) ? h('p', { class: 'summary', lang: item.lang, text: item.summary }) : null))
       : h('a', { class: 'card-link', href: url, target: '_blank', rel: 'noopener noreferrer', onclick: onClick, onpointerdown: warmUp, onpointerenter: hoverIntent, onpointerleave: () => clearTimeout(hoverTimer) },
@@ -580,6 +585,7 @@ function stateView(icon, title, text, buttons) {
 // isn't, one of the next two that is takes the lead spot.
 const LEAD_MIN_W = 640, MIN_W = 300, MIN_H = 170;
 const leadable = (it) => (it.imageW || 0) >= LEAD_MIN_W;
+const leadShape = (w, hgt) => String(Math.min(2, Math.max(1, w / hgt)).toFixed(3));   // 2:1 … 1:1
 function renderItems(items) {
   items = [...items];
   // First page of a fresh feed: within the first day, unseen stories first, then the ones already

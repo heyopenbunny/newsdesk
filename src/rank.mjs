@@ -259,14 +259,14 @@ async function buildFeed(user, tzMin) {
   if (shortlist.length) {
     const { rows: more } = await q(`
       WITH reads AS MATERIALIZED (SELECT x::text::vector AS v FROM json_array_elements_text(coalesce($2::json, '[]'::json)) x)
-      SELECT a.id, a.url, a.title, a.summary, a.image, a.image_w,
+      SELECT a.id, a.url, a.title, a.summary, a.image, a.image_w, a.image_h,
              (SELECT max(1 - (a.embedding <=> r.v)) FROM reads r) AS sim_read
       FROM articles a WHERE a.id = ANY($1)`, [shortlist.map((r) => r.id), readsParam]);
     const byId = new Map(more.map((m) => [String(m.id), m]));
     for (const r of shortlist) {
       const m = byId.get(String(r.id));
       if (!m) continue;
-      Object.assign(r, { url: m.url, title: m.title, summary: m.summary, image: m.image, imageW: m.image_w });
+      Object.assign(r, { url: m.url, title: m.title, summary: m.summary, image: m.image, imageW: m.image_w, imageH: m.image_h });
       // 0 below 0.86 similarity to something just read, full −0.4 at 0.94+.
       r.parts.readAlready = -0.4 * Math.min(1, Math.max(0, ((m.sim_read ?? 0) - 0.86) / 0.08));
       rescore(r);
@@ -348,7 +348,7 @@ function reason(r, followed) {
 
 function present(r, day, dayLabelText, followed) {
   return {
-    id: String(r.id), url: r.url, title: r.title, summary: r.summary, image: r.image, imageW: r.imageW ?? null,
+    id: String(r.id), url: r.url, title: r.title, summary: r.summary, image: r.image, imageW: r.imageW ?? null, imageH: r.imageH ?? null,
     publisher: r.publisher, lang: r.lang, topics: r.topics, topicLabel: topicLabel[r.topics[0]] || r.topics[0],
     publishedAt: r.published_at, day, dayLabel: dayLabelText, outlets: r.outlets, reason: reason(r, followed),
     score: +r.score.toFixed(3),
