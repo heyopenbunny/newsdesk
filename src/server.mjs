@@ -219,7 +219,12 @@ app.patch('/api/users/:id', async (req, reply) => {
   const u = await getUser(req.params.id, req);
   if (!u) return reply.code(404).send({ error: 'unknown user' });
   if (req.body?.langs) await q(`UPDATE users SET langs=$2 WHERE id=$1`, [u.id, cleanLangs(req.body.langs)]);
-  if (req.body?.followed) await q(`UPDATE users SET followed=$2 WHERE id=$1`, [u.id, cleanTopics(req.body.followed)]);
+  if (req.body?.followed) {
+    const f = cleanTopics(req.body.followed);
+    await q(`UPDATE users SET followed=$2 WHERE id=$1`, [u.id, f]);
+    // Following a topic undoes hiding it (the latest choice wins; both at once hid it silently).
+    await q(`UPDATE user_profiles SET hidden_topics = ARRAY(SELECT t FROM unnest(hidden_topics) t WHERE NOT t = ANY($2::text[])) WHERE user_id=$1`, [u.id, f]);
+  }
   if (typeof req.body?.notify === 'boolean') await q(`UPDATE users SET notify_enabled=$2 WHERE id=$1`, [u.id, req.body.notify]);
   if (typeof req.body?.breakingAlerts === 'boolean') await q(`UPDATE users SET breaking_alerts=$2 WHERE id=$1`, [u.id, req.body.breakingAlerts]);
   if (Number.isInteger(req.body?.notifyPerDay)) await q(`UPDATE users SET notify_max=$2 WHERE id=$1`, [u.id, Math.min(MAX_PER_DAY_CHOICE, Math.max(MIN_PER_DAY, req.body.notifyPerDay))]);
@@ -295,6 +300,9 @@ app.post('/api/events', async (req, reply) => {
            WHERE x.article_id IS NULL OR EXISTS (SELECT 1 FROM articles a WHERE a.id = x.article_id)`,
     [u.id, JSON.stringify(events.map((e) => ({ article_id: e.articleId, type: e.type, value: e.value, meta: e.meta })))]);
   await applyEvents(u.id, events);
+  // Hiding a topic also stops following it (the latest choice wins).
+  if (events.some((e) => e.type === 'hide_topic')) await q(`UPDATE users u SET followed = ARRAY(SELECT f FROM unnest(u.followed) f WHERE NOT f = ANY(p.hidden_topics))
+    FROM user_profiles p WHERE p.user_id = u.id AND u.id = $1`, [u.id]);
   return { accepted: events.length };
 });
 

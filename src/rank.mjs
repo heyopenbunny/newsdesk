@@ -63,13 +63,12 @@ function dayLabel(key, todayKey) {
 // (outside the learned model, which never saw this signal), scaled to whichever scorer is active.
 const SAVED_SIM = 0.84, SAVED_FULL = 0.88, SAVED_WORDS_MIN_SIM = 0.80;
 const SAVED_BOOST = 0.35, SAVED_BOOST_LEARNED = 1.2;
-// Breaking: a story that 7+ different outlets published within one hour, for 6 hours after it broke.
-// Backtested on 30 h of stored news: ~3 a day, all big (Clint Eastwood's death: 15 outlets in an
-// hour; SpaceX booster catch; Trump–Eisenkot; India captain named). At 6 outlets smaller news joins
-// (~7 a day); at 4 it's noise. It gets a modest lift, even outside the user's interests.
-// The label: 7+ outlets within 2 hours (1 hour caught ~3 English stories a week and missed ones that
-// build a little slower, e.g. the SpaceX double catch). Alerts keep their own stricter 1-hour window.
-const BREAKING_OUTLETS = 7, BREAKING_WINDOW_MIN = 120, BREAKING_FOR_H = 6;
+// Breaking: a story that 7+ different outlets first published within 1 hour, OR 10+ within 2 hours,
+// shown for 6 hours after it qualified. Backtested on a week of stored news (all languages): 1 hour
+// alone ~6 a week (Clint Eastwood's death, US–China truce); "7 within 2 hours" ~16, but it labelled
+// celebrity and routine-politics stories, so slower stories need the higher bar (adds e.g. a nationwide
+// fuel-price cut). It gets a modest lift, even outside the user's interests. Alerts use 10+ in 1 hour.
+const BREAKING_RULES = [[7, 60], [10, 120]], BREAKING_FOR_H = 6;
 const BREAKING_BOOST = 0.15, BREAKING_BOOST_LEARNED = 0.6;
 const LIFTS = new Set(['saved', 'breaking']);        // added on top: the learned model never saw these
 function score(parts) {
@@ -78,18 +77,26 @@ function score(parts) {
   return base + (parts.saved || 0) * (learned == null ? SAVED_BOOST : SAVED_BOOST_LEARNED)
     + (parts.breaking || 0) * (learned == null ? BREAKING_BOOST : BREAKING_BOOST_LEARNED);
 }
-// Stories breaking now: cluster id → { outlets: most outlets within one hour, firstAt }.
-export async function breakingNow(minOutlets = BREAKING_OUTLETS, windowMin = BREAKING_WINDOW_MIN) {
+// Stories breaking now: cluster id → { outlets, firstAt }. rules: [[min outlets, within minutes], …],
+// any one is enough. An outlet's "first" publication is over the story's whole history, so follow-ups
+// on a story that has run for days don't look like a fresh burst.
+export async function breakingNow(rules = BREAKING_RULES) {
+  const maxW = Math.max(...rules.map((r) => r[1]));
   const { rows } = await q(`
-    WITH firsts AS (            -- when each outlet first published each story
+    WITH recent AS (SELECT DISTINCT cluster_id FROM articles WHERE published_at > now() - make_interval(hours => $3, mins => $4)),
+    firsts AS (                 -- when each outlet first published each story
       SELECT cluster_id, publisher, min(published_at) AS t FROM articles
-      WHERE published_at > now() - interval '${BREAKING_FOR_H + 1} hours' GROUP BY 1, 2),
+      WHERE cluster_id IN (SELECT cluster_id FROM recent) GROUP BY 1, 2
+      HAVING min(published_at) > now() - make_interval(hours => $3, mins => $4)),
+    rules AS (SELECT * FROM unnest($1::int[], $2::int[]) AS r(n, w)),
     bursts AS (
-      SELECT f1.cluster_id, f1.t, count(DISTINCT f2.publisher) AS outlets
-      FROM firsts f1 JOIN firsts f2 ON f2.cluster_id = f1.cluster_id AND f2.t BETWEEN f1.t AND f1.t + make_interval(mins => $2)
-      GROUP BY 1, 2)
+      SELECT f1.cluster_id, f1.t, r.n, count(DISTINCT f2.publisher) AS outlets, max(f2.t) AS last_t
+      FROM firsts f1 CROSS JOIN rules r
+      JOIN firsts f2 ON f2.cluster_id = f1.cluster_id AND f2.t BETWEEN f1.t AND f1.t + make_interval(mins => r.w)
+      GROUP BY 1, 2, 3)
     SELECT cluster_id, max(outlets)::int AS outlets, min(t) AS first_at FROM bursts
-    WHERE outlets >= $1 AND t > now() - interval '${BREAKING_FOR_H} hours' GROUP BY 1`, [minOutlets, windowMin]);
+    WHERE outlets >= n AND last_t > now() - make_interval(hours => $3) GROUP BY 1`,
+    [rules.map((r) => r[0]), rules.map((r) => r[1]), BREAKING_FOR_H, maxW]);
   return new Map(rows.map((r) => [String(r.cluster_id), { outlets: r.outlets, firstAt: r.first_at }]));
 }
 const rescore = (r) => { r.score = score(r.parts); };

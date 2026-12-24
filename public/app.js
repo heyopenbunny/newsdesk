@@ -1248,7 +1248,7 @@ async function showMe() {
 
     h('h2', { text: 'Calm mode' }),
     h('p', { class: 'note', text: 'Leaves out violent crime, deadly accidents, disasters and war casualties. Court and policy news stays.' }),
-    seg(me.calm ? 'on' : 'off', [['off', 'Off'], ['on', 'On']], async (v) => { await api(`/api/users/${userId}`, { method: 'PATCH', body: { calm: v === 'on' } }); toast(v === 'on' ? 'Calm mode on' : 'Calm mode off'); showMe(); }, 'Calm mode'),
+    seg(me.calm ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], async (v) => { await api(`/api/users/${userId}`, { method: 'PATCH', body: { calm: v === 'on' } }); toast(v === 'on' ? 'Calm mode on' : 'Calm mode off'); showMe(); }, 'Calm mode'),
 
     h('h2', { text: 'Appearance' }),
     seg(theme(), [['system', 'Auto'], ['light', 'Light'], ['dark', 'Dark']], (v) => { localStorage.setItem('nd.theme', v); applyTheme(v); showMe(); }, 'Theme'),

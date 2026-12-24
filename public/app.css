@@ -220,6 +220,7 @@ main { max-width: 640px; margin: 0 auto; padding: 0 12px calc(env(safe-area-inse
 .sheet button:hover, .sheet button:focus-visible { background: var(--surface-2); border-radius: 0; }
 .sheet button:hover { outline: none; }
 .sheet button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.sheet .share-row button:hover, .sheet .share-row button:focus-visible { border-radius: 12px; }
 .sheet hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
 .sheet.confirm { padding: 20px 20px calc(env(safe-area-inset-bottom, 0px) + 18px); }
 .sheet.confirm h2 { margin: 0 0 8px; font-size: 18px; }
@@ -339,14 +340,14 @@ main { max-width: 640px; margin: 0 auto; padding: 0 12px calc(env(safe-area-inse
 .lang:active, .tile:active { transform: scale(.98); }
 .lang:hover, .tile:hover { border-color: var(--faint); }
 .lang[aria-pressed="true"], .tile[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
-.tick { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; border: 1.5px solid var(--line); color: transparent; flex: none; transition: background .15s, border-color .15s; }
+.tick { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; border: 1.5px solid var(--faint); color: transparent; flex: none; transition: background .15s, border-color .15s; }
 [aria-pressed="true"] > .tick { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 
 .tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .tile { padding: 10px 10px 10px 12px; min-height: 60px; }
 .tile .emoji { font-size: 22px; line-height: 1; flex: none; }
 .tile .names { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.tile .en { font-size: 14px; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; }
+.tile .en { font-size: 14px; font-weight: 600; line-height: 1.25; overflow-wrap: break-word; hyphens: auto; }
 .tile .hi { font-size: 12px; color: var(--muted); line-height: 1.35; overflow-wrap: anywhere; }
 .tile .tick { align-self: center; }
 .link { display: block; margin: 22px auto 0; color: var(--accent); font-size: 14px; font-weight: 500; padding: 8px; }
@@ -452,7 +453,7 @@ html { scrollbar-gutter: stable; }
 .search-list.loading { opacity: .55; transition: opacity .15s; }
 .search-list .mini-row { padding: 10px 2px; }
 .mini-row img { margin-left: auto; }
-.mini-row mark { background: none; color: inherit; font-weight: 700; }
+.mini-row mark { background: none; color: var(--accent); font-weight: inherit; }
 .mini-row.skeleton { pointer-events: none; }
 .mini-row.skeleton .saved-text { flex: 1; gap: 8px; }
 .mini-row.skeleton .sk.thumb { width: 64px; height: 64px; border-radius: 10px; flex: none; }
@@ -466,7 +467,7 @@ html { scrollbar-gutter: stable; }
 .suggest-emoji { flex: none; width: 16px; text-align: center; font-size: 15px; line-height: 1; }
 .suggest-tag { margin-left: auto; flex: none; font-size: 11.5px; color: var(--faint); }
 
-/* Breaking: 7+ outlets within an hour (src/rank.mjs). A small red label before the source. */
+/* Breaking: 7+ outlets within an hour, or 10+ within two (src/rank.mjs). A small red label before the source. */
 .breaking { flex: none; display: inline-flex; align-items: center; gap: 5px; margin-right: 6px; font-size: 11px; line-height: 1; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--danger); }
 /* The dot is centred on the capital letters (they sit above the line's middle), not on the line. */
 .breaking::before { content: ''; flex: none; width: 7px; height: 7px; border-radius: 50%; background: currentColor; transform: translateY(-0.5px); animation: pulse-dot 2s ease-in-out infinite; }
