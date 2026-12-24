@@ -35,11 +35,14 @@
           <defs>
             <linearGradient id="rt-blue" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#3B82F6"/><stop offset="1" stop-color="#4338CA"/></linearGradient>
             <clipPath id="rt-clip"><rect x="2" y="2" width="20" height="20" rx="5.5"/></clipPath>
+            <clipPath id="rt-water"><path class="rt-water" d="M-2 4 q2 -1.6 4 0 t4 0 t4 0 t4 0 t4 0 t4 0 t4 0 v24 h-28z"/></clipPath>
           </defs>
           <rect x="2" y="2" width="20" height="20" rx="5.5" fill="#3B82F6" opacity=".18"/>
           <g clip-path="url(#rt-clip)"><g class="rt-liquid"><g class="rt-wave"><path d="M-2 4 q2 -1.6 4 0 t4 0 t4 0 t4 0 t4 0 t4 0 t4 0 v24 h-28z" fill="url(#rt-blue)"/></g></g></g>
           <circle class="rt-drop" cx="9" cy="5.5" r="1.1" fill="#FBBF24"/><circle class="rt-drop two" cx="15" cy="5" r="1" fill="#F97316"/>
-          <g stroke="#fff" stroke-width="1.9" transform="translate(12 12) scale(.62) translate(-12 -12)"><path d="M19.5 10A8 8 0 0 0 5.1 7.5"/><path d="M4.5 14a8 8 0 0 0 14.4 2.5"/><path d="M5 3.5v4h4"/><path d="M19 20.5v-4h-4"/></g>
+          <!-- arrows: blue above the water, white where it covers them (visible at any level) -->
+          <g class="rt-arrow" stroke-width="1.9" transform="translate(12 12) scale(.62) translate(-12 -12)"><path d="M19.5 10A8 8 0 0 0 5.1 7.5"/><path d="M4.5 14a8 8 0 0 0 14.4 2.5"/><path d="M5 3.5v4h4"/><path d="M19 20.5v-4h-4"/></g>
+          <g clip-path="url(#rt-water)"><g stroke="#fff" stroke-width="1.9" transform="translate(12 12) scale(.62) translate(-12 -12)"><path d="M19.5 10A8 8 0 0 0 5.1 7.5"/><path d="M4.5 14a8 8 0 0 0 14.4 2.5"/><path d="M5 3.5v4h4"/><path d="M19 20.5v-4h-4"/></g></g>
         </svg>
       </button>
       <button class="icon-btn" id="more-btn" aria-label="Menu" title="Menu" aria-haspopup="menu">

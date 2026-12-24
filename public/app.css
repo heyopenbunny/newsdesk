@@ -547,8 +547,12 @@ html { scrollbar-gutter: stable; }
    blue wave, and an amber and an orange drop fall in. */
 #refresh-btn svg { display: block; }
 .refresh-tile .rt-drop { opacity: 0; }
-.refresh-tile .rt-liquid { transform: translateY(var(--rt-y, -3px)); transition: transform .8s ease-out; }   /* at rest: as full as the feed is fresh */
-#refresh-btn.refreshing .rt-liquid { animation: rt-fill 1.8s ease-in-out infinite; }
+.refresh-tile .rt-liquid, .refresh-tile .rt-water { transform: translateY(var(--rt-y, -3px)); transition: transform .8s ease-out; }   /* at rest: as full as the feed is fresh */
+:root { --rt-arrow: #2563eb; }
+:root[data-theme="dark"] { --rt-arrow: #93c5fd; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme]) { --rt-arrow: #93c5fd; } }
+.refresh-tile .rt-arrow { stroke: var(--rt-arrow); }
+#refresh-btn.refreshing .rt-liquid, #refresh-btn.refreshing .rt-water { animation: rt-fill 1.8s ease-in-out infinite; }
 #refresh-btn.refreshing .rt-wave { animation: rt-wave 1s linear infinite; }
 #refresh-btn.refreshing .rt-drop { animation: rt-drip 1.8s ease-in infinite; }
 #refresh-btn.refreshing .rt-drop.two { animation-delay: .6s; }

@@ -715,7 +715,8 @@ function drawTileLevel() {
   if (feed?.loadedAt) lastRefreshAt = feed.loadedAt;
   const age = Date.now() - lastRefreshAt;
   const level = Math.max(0, Math.min(1, 1 - age / TILE_EMPTY_AFTER_MS));
-  refreshBtn.style.setProperty('--rt-y', `${(-3 + (1 - level) * 25).toFixed(2)}px`);   // full −3 px … empty 22 px (below the tile)
+  // Water surface at 22 − 20 × level (the tile spans 2…22): even steps; empty = wholly below the tile.
+  refreshBtn.style.setProperty('--rt-y', `${(level <= 0 ? 22 : 18 - 21 * level).toFixed(2)}px`);
   const mins = Math.round(age / 60e3);
   const when = mins < 1 ? 'just now' : mins < 60 ? `${mins} min ago` : `${Math.round(mins / 60)} h ago`;
   refreshBtn.title = `Refresh (last refreshed ${when})`;
