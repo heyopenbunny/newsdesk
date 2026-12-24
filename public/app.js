@@ -277,68 +277,24 @@ addEventListener('nd:story-native', () => {
   reader.el.querySelector('.reader-progress').className = 'reader-progress done';
 });
 addEventListener('nd:close-story', () => closeStory(true));
-addEventListener('nd:shown', (e) => {                              // popup shown again
-  // Reopened with a feed that's out of date (however briefly it was hidden): fresh stories first.
-  if (!feed || reader || searchOpen || location.hash) return;
-  if (Date.now() - feed.loadedAt > AUTO_REFRESH_AFTER_MS) {
-    if (scrollY < 200) refreshFeed({ quiet: true }).then(waitForFresh); else showNewPill();
-  }
-});
-// A browser tab left open for a long time does the same when it comes back.
-document.addEventListener('visibilitychange', () => {
-  if (IN_APP || document.visibilityState !== 'visible' || !feed || reader || scrollY >= 200) return;
-  if (Date.now() - feed.loadedAt > AUTO_REFRESH_AFTER_MS) refreshFeed({ quiet: true }).then(waitForFresh);
-});
-
-// A feed left open (the popup kept on screen, a browser tab) refreshes by itself once it's older than
-// AUTO_REFRESH_AFTER_MS, while the person isn't scrolling or tapping. Scrolled down the feed, it
-// doesn't jump: a "New stories" button appears at the top instead.
-let lastInput = Date.now(), newPill = null;
+// ───────── refreshing: only two ways ─────────
+// The feed reloads only when (1) the person presses ↻ (or a Retry button), or (2) it was last refreshed
+// AUTO_REFRESH_AFTER_MS (10 h) ago or more. The 10-hour check runs every minute, when the popup opens
+// again and when a browser tab comes back — never while a story, search or menu is open, and never
+// while the person is scrolling or tapping (it waits until they've been still for a minute).
+let lastInput = Date.now();
 for (const t of ['pointerdown', 'keydown', 'wheel', 'touchstart']) addEventListener(t, () => { lastInput = Date.now(); }, { passive: true, capture: true });
 addEventListener('scroll', () => { lastInput = Date.now(); }, { passive: true });
-function showNewPill() {
-  if (newPill?.isConnected) return;
-  newPill = h('button', { class: 'new-pill', onclick: () => { newPill.remove(); scrollTo({ top: 0, behavior: 'smooth' }); refreshFeed(); } },
-    svg(`<path ${STROKE} d="M12 19V5M6 11l6-6 6 6"/>`, 16), 'New stories');
-  document.body.append(newPill);
+function autoRefreshDue({ checkIdle = true } = {}) {
+  if (!feed || reader || searchOpen || location.hash || refreshing || menuRoot.firstChild) return false;
+  if (Date.now() - feed.loadedAt < AUTO_REFRESH_AFTER_MS) return false;
+  return !checkIdle || Date.now() - lastInput >= IDLE_BEFORE_REFRESH_MS;
 }
-setInterval(() => {
-  if (!feed || reader || searchOpen || location.hash || refreshing || document.visibilityState !== 'visible') return;
-  if (Date.now() - feed.loadedAt < AUTO_REFRESH_AFTER_MS || Date.now() - lastInput < IDLE_BEFORE_REFRESH_MS) return;
-  if (menuRoot.firstChild) return;                                    // a menu or sheet is open
-  if (scrollY >= 200) return showNewPill();
-  refreshFeed({ quiet: true }).then(waitForFresh);
-}, 60e3);
-
-// ───────── catching up after sleep ─────────
-// If the collector hasn't fetched for a while (the laptop was asleep or just booted), say so and
-// refresh by itself once a fresh fetch has been processed — instead of showing yesterday's feed.
-const STALE_FETCH_MS = 15 * 60e3;
-let waitingFresh = false;
-async function waitForFresh() {
-  if (waitingFresh || !feed) return;
-  let s;
-  try { s = await api('/api/stats'); } catch { return; }
-  // last_ready: newest article that's been processed (only those can be shown). After a long
-  // sleep the catch-up fetch brings thousands, which take a few minutes to process.
-  const last = Date.parse(s.last_ready || 0);
-  if (Date.now() - last < STALE_FETCH_MS) return;
-  waitingFresh = true;
-  toast("Getting today's news…", null, 60e3);
-  try {
-    for (let i = 0; i < 60; i++) {                                  // up to 10 minutes
-      await new Promise((r) => setTimeout(r, 10e3));
-      try { s = await api('/api/stats'); } catch { continue; }
-      if (Date.now() - Date.parse(s.last_ready || 0) < STALE_FETCH_MS && s.pending_embed < 100) {
-        if (!reader) await refreshFeed();                           // toasts "N new stories"
-        else feed.loadedAt = 0;                                     // refresh when the reader closes
-        return;
-      }
-      if (i % 5 === 4) toast("Getting today's news…", null, 60e3);
-    }
-    toast("Couldn't get fresh news — check your connection", { label: 'Retry', run: () => refreshFeed() }, 5000);
-  } finally { waitingFresh = false; }
-}
+addEventListener('nd:shown', () => { if (autoRefreshDue({ checkIdle: false })) refreshFeed({ quiet: true }); });   // popup opened again
+document.addEventListener('visibilitychange', () => {
+  if (!IN_APP && document.visibilityState === 'visible' && autoRefreshDue({ checkIdle: false })) refreshFeed({ quiet: true });
+});
+setInterval(() => { if (document.visibilityState === 'visible' && autoRefreshDue()) refreshFeed({ quiet: true }); }, 60e3);
 
 // ───────── hide with undo ─────────
 let pendingHide = null;
@@ -664,7 +620,27 @@ function newFeedState(session) {
   return { list, tail, sentinel, session, offset: 0, done: false, loading: false, paused: false, lastDay: null, ids: new Set(), count: 0, loadedAt: Date.now(), seenBefore: new Set(shownIds) };
 }
 
+// The feed refreshes only on ↻ or the 10-hour auto-refresh. Opening another page (Your interests,
+// Saved, Advanced settings) parks it; coming back puts the same list back at the same place.
+let parked = null;                 // { f: feed state, y: scroll position }
+function parkFeed() {
+  if (feed && feed.list.isConnected && !view.hidden) parked = { f: feed, y: scrollY };
+  else if (feed && feed.list.isConnected) parked = { f: feed, y: feedScroll };
+  feed = null;
+}
+function restoreFeed() {
+  if (!parked || !parked.f.count) { parked = null; return false; }
+  const { f, y } = parked;
+  parked = null;
+  feed = f;
+  view.replaceChildren(f.list, f.tail, f.sentinel);
+  scrollTo(0, y);
+  armPrefetch();
+  drawTileLevel();
+  return true;
+}
 async function showFeed() {
+  parked = null;
   feed = newFeedState(crypto.randomUUID());
   const f = feed;
   view.replaceChildren(f.list, f.tail, f.sentinel);
@@ -697,7 +673,6 @@ async function showFeed() {
     if (feed === f) { f.loading = false; armPrefetch(); }
     setRefreshing(false);
   }
-  if (feed === f) waitForFresh();      // just booted / woke up: fresh news is on its way
   if (feed === f && f.count) offerSuggestion(f);
 }
 
@@ -728,7 +703,6 @@ function setRefreshing(on) {
   refreshBtn.setAttribute('aria-busy', String(on));
   clearTimeout(tileStop);
   if (on) {
-    newPill?.remove();
     if (!refreshBtn.classList.contains('refreshing')) { tileStart = Date.now(); refreshBtn.classList.add('refreshing'); }
   } else {
     const left = TILE_FILL_MS - ((Date.now() - tileStart) % TILE_FILL_MS);
@@ -773,7 +747,7 @@ async function refreshFeed({ quiet = false } = {}) {
 // ───────── Google sign-in (one-time link, finished in the real browser) ─────────
 function forget() {
   localStorage.removeItem('nd.user'); localStorage.removeItem('nd.token');
-  userId = null; token = null;
+  userId = null; token = null; parked = null;
 }
 let signingIn = false;
 async function startSignIn() {
@@ -989,7 +963,7 @@ function openSearch(initial = '') {
   if (!searchOpen) {
     // From Saved / Your interests: back to the feed without a hash change (which would re-route
     // and close search straight away).
-    if (location.hash) { history.replaceState(null, '', location.pathname); showFeed(); }
+    if (location.hash) { history.replaceState(null, '', location.pathname); if (!restoreFeed()) showFeed(); }
     searchOpen = true;
     history.pushState({ search: true }, '');            // Back closes search
     bar.classList.add('searching');
@@ -1006,7 +980,6 @@ function showResultsView() {
 function showFeedView() {
   searchSeq++; searchAbort?.abort();
   if (view.hidden) { searchView.hidden = true; searchView.replaceChildren(); view.hidden = false; scrollTo(0, feedScroll); }
-  if (feed && feed.loadedAt === 0) refreshFeed({ quiet: true });   // something was followed: show its matches
 }
 // fromHistory: Back was pressed (the history entry is already gone).
 function closeSearch(fromHistory = false) {
@@ -1111,8 +1084,8 @@ async function runSearch() {
         const set = new Set(u.followed);
         if (on) set.delete(r.topic.id); else set.add(r.topic.id);
         await api(`/api/users/${userId}`, { method: 'PATCH', body: { followed: [...set] } });
-        on = !on; draw(); if (feed) feed.loadedAt = 0;
-        toast(on ? `Following ${r.topic.label} — more of it in your feed` : `Stopped following ${r.topic.label}`);
+        on = !on; draw();
+        toast(on ? `Following ${r.topic.label} — more of it from your next refresh` : `Stopped following ${r.topic.label}`);
       } catch (e) { toast(e.message || "Couldn't change this topic"); }
     };
     draw();
@@ -1127,9 +1100,9 @@ async function runSearch() {
         } else {
           const { searches } = await api(`/api/users/${userId}/searches`, { method: 'POST', body: { query: q } });
           saved = searches.find((s) => s.query.toLowerCase() === q.toLowerCase()) || null;
-          toast(`Following “${q}” — matching stories rise in your feed. Manage in ⋮ → Your interests`, null, 4000);
+          toast(`Following “${q}” — matching stories rise from your next refresh. Manage in ⋮ → Your interests`, null, 4000);
         }
-        draw(); if (feed) feed.loadedAt = 0;
+        draw();
       } catch (e) { toast(e.message || "Couldn't change this search"); }
     };
     draw();
@@ -1193,6 +1166,7 @@ async function offerSuggestion(f) {
 
 // ───────── saved stories ─────────
 async function showSaved() {
+  parkFeed();
   const { items } = await api(`/api/users/${userId}/saved`);
   const list = h('div', { class: 'saved-list' });
   const empty = () => h('p', { class: 'note', text: 'Nothing saved yet. Use ⋯ → Save on a story to keep it here.' });
@@ -1255,7 +1229,7 @@ function hiddenChip(label, body) {
 
 async function showMe() {
   flush();
-  feed = null;
+  parkFeed();
   const [me, cfg, languages, topics] = await Promise.all([api(`/api/users/${userId}`), getAuthConfig(), api('/api/languages'), api('/api/topics')]);
   const myTopics = new Set(me.followed);
   let topicSave;
@@ -1421,7 +1395,7 @@ const langNamer = (languages) => (id) => languages.find((l) => l.id === id)?.nam
 
 async function showAdvanced() {
   flush();
-  feed = null;
+  parkFeed();
   const a = await api(`/api/users/${userId}/advanced`);
   const ready = a.historyDays >= a.needDays;
   const trust = a.trust || 'light';                       // not chosen yet → the default, Light
@@ -1447,7 +1421,7 @@ const STEPS = [['hide', 'Hide'], ['less', 'Less'], ['normal', 'Normal'], ['more'
 const STEP_TOAST = { hide: 'hidden from your feed and search', less: 'shown less', normal: 'back to normal', more: 'shown more', top: 'shown much more' };
 async function showPublishers() {
   flush();
-  feed = null;
+  parkFeed();
   const [{ items }, me, languages] = await Promise.all([api(`/api/users/${userId}/publishers`), api(`/api/users/${userId}`), api('/api/languages')]);
   const langName = langNamer(languages);
   const mine = new Set(me.langs);
@@ -1490,7 +1464,7 @@ async function showPublishers() {
 
 async function showFeeds() {
   flush();
-  feed = null;
+  parkFeed();
   const [{ items }, me, languages] = await Promise.all([api(`/api/users/${userId}/feeds`), api(`/api/users/${userId}`), api('/api/languages')]);
   const langName = langNamer(languages);
   const mine = new Set(me.langs);
@@ -1565,7 +1539,7 @@ function confirmRemoveFeed(f, name, opener) {
 
 async function showAddFeed() {
   flush();
-  feed = null;
+  parkFeed();
   const languages = await api('/api/languages');
   const input = h('input', { type: 'url', id: 'feed-url', class: 'panel-search', placeholder: 'https://example.com/feed', 'aria-label': 'Feed or website address', autocomplete: 'off', inputmode: 'url', spellcheck: 'false' });
   const err = h('p', { class: 'form-error', role: 'alert' });
@@ -1631,13 +1605,13 @@ function route() {
   if (location.hash.startsWith('#search')) {                     // old links: open the inline search
     let initial = '';
     try { initial = decodeURIComponent(location.hash.slice(8)); } catch {}   // a malformed old link
-    history.replaceState(null, '', location.pathname); showFeed(); return openSearch(initial);
+    history.replaceState(null, '', location.pathname); if (!restoreFeed()) showFeed(); return openSearch(initial);
   }
   if (location.hash === '#saved') return showSaved().catch((e) => { if (e.status === 404) { forget(); route(); } else toast("Couldn't load saved stories"); });
   if (location.hash === '#me') return showMe().catch((e) => { if (e.status === 404) { forget(); route(); } else toast("Couldn't load your interests"); });
   const advanced = { '#advanced': showAdvanced, '#publishers': showPublishers, '#feeds': showFeeds, '#add-feed': showAddFeed }[location.hash];
   if (advanced) return advanced().catch((e) => { if (e.status === 404) { forget(); route(); } else toast("Couldn't load advanced settings"); });
-  showFeed();
+  if (!restoreFeed()) showFeed();
 }
 addEventListener('hashchange', route);
 // Refresh: from search or another page, back to the feed; on the feed, to the top with fresh stories.
