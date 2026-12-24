@@ -703,12 +703,22 @@ async function showFeed() {
 // Refresh: keep the current cards until the new list arrives, then swap and report what changed.
 let refreshing = false;
 const refreshBtn = document.getElementById('refresh-btn');
+// The refresh tile's fill takes 1.8 s; a refresh is often quicker, so the animation always finishes
+// the fill it's in rather than stopping half-full.
+const TILE_FILL_MS = 1800;
+let tileStart = 0, tileStop = 0;
 function setRefreshing(on) {
   refreshing = on;
   homeBtn.classList.toggle('refreshing', on);
-  refreshBtn.classList.toggle('refreshing', on);
   refreshBtn.setAttribute('aria-busy', String(on));
-  if (on) newPill?.remove();
+  clearTimeout(tileStop);
+  if (on) {
+    newPill?.remove();
+    if (!refreshBtn.classList.contains('refreshing')) { tileStart = Date.now(); refreshBtn.classList.add('refreshing'); }
+  } else {
+    const left = TILE_FILL_MS - ((Date.now() - tileStart) % TILE_FILL_MS);
+    tileStop = setTimeout(() => refreshBtn.classList.remove('refreshing'), left);
+  }
 }
 async function refreshFeed({ quiet = false } = {}) {
   if (refreshing) return;

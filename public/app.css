@@ -543,13 +543,23 @@ html { scrollbar-gutter: stable; }
 .switch[aria-checked="true"] { box-shadow: none; }
 
 /* Top bar: refresh + ⋮ menu; "New stories" when the feed is out of date and you're scrolled down */
-#refresh-btn svg { display: block; transform-origin: 50% 50%; }   /* the glyph is symmetric about the centre, so it spins in place */
-#refresh-btn.refreshing svg { animation: spin .9s linear infinite; }
+/* Refresh: a small logo tile (blue, white arrows). While refreshing it drains and fills again with a
+   blue wave, and an amber and an orange drop fall in. */
+#refresh-btn svg { display: block; }
+.refresh-tile .rt-drop { opacity: 0; }
+.refresh-tile .rt-liquid { transform: translateY(-3px); }   /* at rest: full, no crest showing */
+#refresh-btn.refreshing .rt-liquid { animation: rt-fill 1.8s ease-in-out infinite; }
+#refresh-btn.refreshing .rt-wave { animation: rt-wave 1s linear infinite; }
+#refresh-btn.refreshing .rt-drop { animation: rt-drip 1.8s ease-in infinite; }
+#refresh-btn.refreshing .rt-drop.two { animation-delay: .6s; }
+@keyframes rt-fill { 0% { transform: translateY(16px); } 70%, 100% { transform: translateY(-3px); } }
+@keyframes rt-wave { to { transform: translateX(-8px); } }
+@keyframes rt-drip { 0% { opacity: 0; transform: translateY(-2px); } 20% { opacity: 1; } 60% { opacity: 1; transform: translateY(7px); } 75%, 100% { opacity: 0; transform: translateY(8px); } }
 .page-menu [aria-current="page"] { color: var(--accent); font-weight: 600; }
 .page-menu [aria-current="page"] svg { color: var(--accent); }
 .new-pill { position: fixed; top: calc(var(--bar-h) + 10px); left: 50%; transform: translateX(-50%); z-index: 30; display: inline-flex; align-items: center; gap: 6px; padding: 8px 16px; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-size: 14px; font-weight: 600; box-shadow: 0 4px 14px rgba(16, 24, 40, .25); }
 .new-pill:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-@media (prefers-reduced-motion: reduce) { #refresh-btn.refreshing svg { animation: none; opacity: .6; } }
+@media (prefers-reduced-motion: reduce) { #refresh-btn.refreshing * { animation: none !important; } #refresh-btn.refreshing svg { opacity: .6; } }
 /* The ⋮ menu drops down under its button rather than rising from the bottom like a story's menu */
 .sheet.page-menu { left: auto; right: 8px; bottom: auto; top: calc(var(--bar-h) - 2px); transform: none; width: 230px; border-radius: 14px; padding: 6px 0; box-shadow: 0 10px 30px rgba(16, 24, 40, .22); animation: drop .14s ease-out; }
 .sheet.page-menu::before { display: none; }
