@@ -85,6 +85,9 @@ class NewsdeskButton extends PanelMenu.Button {
         this._autostart = new PopupMenu.PopupSwitchMenuItem('Start at login', true);
         this._autostart.connect('toggled', (_i, on) => send(`autostart ${on ? 'on' : 'off'}`));
         this.menu.addMenuItem(this._autostart);
+        this._autoUpdate = new PopupMenu.PopupSwitchMenuItem('Install updates automatically', true);
+        this._autoUpdate.connect('toggled', (_i, on) => send(`autoupdate ${on ? 'on' : 'off'}`));
+        this.menu.addMenuItem(this._autoUpdate);
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         this._update = new PopupMenu.PopupMenuItem('Check for updates');
         this._update.connect('activate', () => send('update'));
@@ -99,6 +102,8 @@ class NewsdeskButton extends PanelMenu.Button {
                 this._onTop.setToggleState(!!st.alwaysOnTop);
                 this._hideOnBlur.setToggleState(!!st.hideOnBlur);
                 this._autostart.setToggleState(!!st.autostart);
+                this._autoUpdate.visible = !!st.autoUpdateCapable;
+                this._autoUpdate.setToggleState(!!st.autoUpdate);
                 this._update.visible = st.packaged !== false;
                 this._update.label.text = st.updateReady ? `Update to ${st.updateReady}…` : `Check for updates (v${st.version || '?'})`;
             });

@@ -35,7 +35,7 @@ const MOBILE_UA = `Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (
 
 let win, tray, quitting = false;
 let hiddenAt = Date.now();
-let state = { width: 412, height: 880, alwaysOnTop: true, hideOnBlur: true, adsAllowed: ['forbes.com'] };
+let state = { width: 412, height: 880, alwaysOnTop: true, hideOnBlur: true, autoUpdate: true, adsAllowed: ['forbes.com'] };
 const loadState = () => { try { Object.assign(state, JSON.parse(fs.readFileSync(STATE_FILE(), 'utf8'))); } catch {} };
 const saveState = () => { try { fs.writeFileSync(STATE_FILE(), JSON.stringify(state)); } catch {} };
 
@@ -83,6 +83,7 @@ function hideAll() {
     page('nd:hidden');            // the page closes an open story and records its reading time
     win.hide();
     lastHide = hiddenAt = Date.now();
+    setTimeout(maybeAutoInstall, 10e3);   // a waiting update installs while the popup is away
   }
 }
 function toggle() {
@@ -376,6 +377,7 @@ function refreshTrayMenu() {
     { label: 'Phone size (412 × 880)', click: () => { state.width = 412; state.height = 880; saveState(); place(); } },
     { label: 'Reset position (bottom-right)', click: resetPosition },
     { label: 'Start at login', type: 'checkbox', checked: autostartOn(), click: (m) => setAutostart(m.checked) },
+    ...(autoCapable() ? [{ label: 'Install updates automatically', type: 'checkbox', checked: state.autoUpdate, click: (m) => setAutoUpdate(m.checked) }] : []),
     { type: 'separator' },
     ...(PACKAGED ? [{ label: update.ready ? `Update to ${update.ready.version}…` : 'Check for updates', click: () => update.ready ? installUpdate() : checkForUpdate(true) }] : []),
     { label: `Quit (v${VERSION})`, click: () => { quitting = true; app.quit(); } },
@@ -410,13 +412,25 @@ function ensureAutostartDefault() {
 }
 
 // ───────── updates (the .deb install only) ─────────
-// Every 6 hours look at the GitHub releases. A newer one is downloaded in the background and its
-// SHA-256 checked against the release's SHA256SUMS; then one notification offers to install it.
-// Installing a system package needs the administrator password (pkexec shows the usual dialog),
-// so the download is automatic and the install is one click. After it, Newsdesk restarts itself.
+// Every 6 hours look at the GitHub releases.
+// Automatic (default, 0.2.6+): the .deb ships a root helper and a polkit rule that lets the person
+// at the desktop run it without a password. The helper takes no input — it downloads the newest
+// release itself, checks it against SHA256SUMS and installs only a newer newsdesk package — so
+// this process just runs `pkexec newsdesk-update` while the popup is hidden, then restarts
+// Newsdesk and says once that it was updated. Switch: "Install updates automatically".
+// Manual (switch off, or the helper refused): a newer .deb is downloaded in the background and
+// checked against SHA256SUMS; one notification offers to install it (pkexec asks for the
+// password). After it, Newsdesk restarts itself.
 const REPO_API = 'https://api.github.com/repos/newsdesk-oss/newsdesk/releases?per_page=10';
 const UPDATE_DIR = path.join(os.homedir(), '.cache', 'newsdesk', 'updates');
-const update = { ready: null, busy: false };
+const update = { ready: null, busy: false, pendingAuto: null, autoRefused: false };
+const UPDATE_HELPER = '/opt/newsdesk/bin/newsdesk-update';
+const UPDATE_POLICY = '/usr/share/polkit-1/actions/io.github.newsdesk_oss.newsdesk.update.policy';
+const autoCapable = () => PACKAGED && fs.existsSync(UPDATE_HELPER) && fs.existsSync(UPDATE_POLICY);
+function setAutoUpdate(on) {
+  state.autoUpdate = !!on; saveState(); refreshTrayMenu();
+  if (on) checkForUpdate();
+}
 const vnum = (v) => String(v).replace(/^v/, '').split(/[.-]/).slice(0, 3).map((n) => parseInt(n, 10) || 0);
 const newer = (a, b) => { const x = vnum(a), y = vnum(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
 function notify(body, onClick) {
@@ -436,6 +450,11 @@ async function checkForUpdate(manual = false) {
       .sort((a, b) => (newer(a.tag_name, b.tag_name) ? -1 : 1))[0];
     if (!rel) { if (manual) notify(`You have the latest version (${VERSION}).`); return; }
     const version = rel.tag_name.replace(/^v/, '');
+    if (state.autoUpdate && autoCapable() && !update.autoRefused) {
+      update.pendingAuto = version;
+      if (manual) { notify(`Updating to ${version}…`); autoInstall(); } else maybeAutoInstall();
+      return;
+    }
     const deb = rel.assets.find((a) => /_amd64\.deb$/.test(a.name));
     const sums = rel.assets.find((a) => a.name === 'SHA256SUMS');
     if (!deb || !sums) throw new Error(`release ${version} has no .deb or SHA256SUMS`);
@@ -464,6 +483,39 @@ async function checkForUpdate(manual = false) {
     if (manual) notify(`Couldn't check for updates: ${e.message}`);
   } finally { update.busy = false; }
 }
+function maybeAutoInstall() {
+  if (!update.pendingAuto || update.installing || !win || win.isVisible()) return;
+  autoInstall();
+}
+function autoInstall() {
+  if (update.installing) return;
+  const version = update.pendingAuto;
+  if (TEST) { console.log('[test] would run: pkexec', UPDATE_HELPER); update.pendingAuto = null; return; }
+  update.installing = true;
+  execFile('pkexec', [UPDATE_HELPER], { timeout: 15 * 60e3 }, (err, _out, errOut) => {
+    update.installing = false; update.pendingAuto = null;
+    if (!err) { state.updatedTo = version; saveState(); restartAfterInstall(); return; }
+    if (err.code === 3) return;                                   // nothing newer after all
+    // Refused (126/127: no active session, or the rule was changed) or failed: fall back to the
+    // download-and-ask route for the rest of this session.
+    console.error('auto update:', String(errOut || err.message).trim().split('\n').pop());
+    update.autoRefused = true;
+    checkForUpdate();
+  });
+}
+// After an install: restart the feed server on the new code, then this app.
+function restartAfterInstall(file) {
+  execFile('/usr/bin/newsdesk', ['stop'], () => {
+    spawn('/usr/bin/newsdesk', ['start'], { detached: true, stdio: 'ignore' }).unref();
+    if (file) try { fs.rmSync(file, { force: true }); } catch {}
+    restartSelf();
+  });
+}
+function announceUpdated() {
+  if (!state.updatedTo) return;
+  if (state.updatedTo === VERSION) notify(`Newsdesk updated to ${VERSION}.`);
+  delete state.updatedTo; saveState();
+}
 // Start the new version only once this process has gone. app.relaunch() started it while we were
 // still exiting: it saw "already running", handed over to us and quit, leaving no popup at all.
 function restartSelf() {
@@ -488,12 +540,7 @@ function installUpdate() {
       if (err.code !== 126 && err.code !== 127) notify(`Update to ${version} failed: ${String(errOut || err.message).trim().split('\n').pop()}`);
       return;
     }
-    // Restart the feed server on the new code, then this app.
-    execFile('/usr/bin/newsdesk', ['stop'], () => {
-      spawn('/usr/bin/newsdesk', ['start'], { detached: true, stdio: 'ignore' }).unref();
-      try { fs.rmSync(file, { force: true }); } catch {}
-      restartSelf();
-    });
+    restartAfterInstall(file);
   });
 }
 
@@ -568,8 +615,9 @@ function control(cmd, arg) {
     case 'hideonblur': state.hideOnBlur = arg === 'on'; saveState(); return;
     case 'autostart': setAutostart(arg === 'on'); return;
     case 'update': if (update.ready) installUpdate(); else checkForUpdate(true); return;
+    case 'autoupdate': setAutoUpdate(arg === 'on'); return;
     case 'testrestart': if (TEST) restartSelf(); return;            // the restart step of an update, for tests
-    case 'state': return { autostart: autostartOn(), packaged: PACKAGED, version: VERSION, updateReady: update.ready?.version || null, alwaysOnTop: state.alwaysOnTop, hideOnBlur: state.hideOnBlur, visible: win.isVisible(), bounds: win.getBounds(), workArea: screen.getDisplayMatching(win.getBounds()).workArea, savedPos: state.pos || null };
+    case 'state': return { autostart: autostartOn(), packaged: PACKAGED, version: VERSION, updateReady: update.ready?.version || null, autoUpdate: !!state.autoUpdate, autoUpdateCapable: autoCapable(), alwaysOnTop: state.alwaysOnTop, hideOnBlur: state.hideOnBlur, visible: win.isVisible(), bounds: win.getBounds(), workArea: screen.getDisplayMatching(win.getBounds()).workArea, savedPos: state.pos || null };
     case 'hello': if (tray) { tray.destroy(); tray = null; } return { ok: true };
     default: return { error: 'unknown command' };
   }
@@ -609,6 +657,7 @@ function start() {
   loadState();
   ensureGnomeExtension();
   ensureAutostartDefault();
+  announceUpdated();
   createWindow();
   startControlSocket();
   buildTray();

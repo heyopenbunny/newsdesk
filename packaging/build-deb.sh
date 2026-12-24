@@ -100,6 +100,17 @@ cp -r desktop/gnome-extension/newsdesk-tray@local "$STAGE/usr/share/gnome-shell/
 sed -i "s#GLib.build_filenamev(\[GLib.get_home_dir(), '.local', 'bin', 'discover-desk'\])#'/usr/bin/discover-desk'#" \
   "$STAGE/usr/share/gnome-shell/extensions/newsdesk-tray@local/extension.js"
 
+echo "▸ auto-update helper + polkit rule"
+mkdir -p "$OPT/bin" "$OPT/libexec" "$STAGE/usr/share/polkit-1/actions"
+cp packaging/update/newsdesk-update.mjs "$OPT/libexec/"
+cat > "$OPT/bin/newsdesk-update" <<'EOF2'
+#!/bin/sh
+# Installs the newest Newsdesk release (run by the popup through pkexec; see the polkit rule).
+exec /opt/newsdesk/node/bin/node /opt/newsdesk/libexec/newsdesk-update.mjs "$@"
+EOF2
+chmod 755 "$OPT/bin/newsdesk-update"
+cp packaging/update/io.github.newsdesk_oss.newsdesk.update.policy "$STAGE/usr/share/polkit-1/actions/"
+
 # Normalise permissions (the build machine's umask must not leak into the package).
 chmod -R u=rwX,go=rX "$STAGE/opt" "$STAGE/usr"
 chmod 4755 "$OPT/desktop/electron/chrome-sandbox"
@@ -141,7 +152,9 @@ Newsdesk installed.
   Newsdesk (app menu)       desktop popup
   GNOME panel icon          switched on automatically the first time you open Newsdesk;
                             log out and back in once to load it (left-click opens the feed)
-  Start at login, updates   on by default; new releases are offered from the panel menu
+  Start at login, updates   on by default; new releases install by themselves (no password)
+                            while the popup is hidden — switch off with "Install updates
+                            automatically" in the panel menu
 MSG
 EOF
 chmod 755 "$STAGE/DEBIAN/postinst"
