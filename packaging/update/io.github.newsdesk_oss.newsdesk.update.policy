@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
-<!-- Lets the person at the desktop install new Newsdesk releases without a password. The helper
-     takes no input: it downloads the newest release from GitHub itself, checks it against the
-     release's SHA256SUMS, and installs only a newer newsdesk package. Remote and inactive
-     sessions are refused. Turn auto-update off in the Newsdesk panel menu. -->
+<!-- Lets a user in an active local session install new Newsdesk releases without a password.
+     The helper takes no input: it downloads the newest release from GitHub itself, checks the
+     maintainers' signature on SHA256SUMS and the .deb against it, and installs only a newer
+     newsdesk package. SSH and inactive sessions are refused. Turn auto-update off in the Newsdesk panel menu. -->
 <policyconfig>
   <vendor>Newsdesk</vendor>
   <vendor_url>https://github.com/newsdesk-oss/newsdesk</vendor_url>

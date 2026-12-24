@@ -83,6 +83,7 @@ function hideAll() {
     page('nd:hidden');            // the page closes an open story and records its reading time
     win.hide();
     lastHide = hiddenAt = Date.now();
+    if (update.restartPending) setTimeout(() => { if (!win.isVisible()) restartAfterInstall(); }, 3e3);
     setTimeout(maybeAutoInstall, 10e3);   // a waiting update installs while the popup is away
   }
 }
@@ -428,7 +429,7 @@ const UPDATE_HELPER = '/opt/newsdesk/bin/newsdesk-update';
 const UPDATE_POLICY = '/usr/share/polkit-1/actions/io.github.newsdesk_oss.newsdesk.update.policy';
 const autoCapable = () => PACKAGED && fs.existsSync(UPDATE_HELPER) && fs.existsSync(UPDATE_POLICY);
 function setAutoUpdate(on) {
-  state.autoUpdate = !!on; saveState(); refreshTrayMenu();
+  state.autoUpdate = !!on; update.autoRefused = false; saveState(); refreshTrayMenu();
   if (on) checkForUpdate();
 }
 const vnum = (v) => String(v).replace(/^v/, '').split(/[.-]/).slice(0, 3).map((n) => parseInt(n, 10) || 0);
@@ -446,7 +447,7 @@ async function checkForUpdate(manual = false) {
   try {
     const res = await fetch(REPO_API, { headers: { 'User-Agent': 'newsdesk-updater', Accept: 'application/vnd.github+json' } });
     if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
-    const rel = (await res.json()).filter((r) => !r.draft && newer(r.tag_name, VERSION))
+    const rel = (await res.json()).filter((r) => !r.draft && !r.prerelease && newer(r.tag_name, VERSION))
       .sort((a, b) => (newer(a.tag_name, b.tag_name) ? -1 : 1))[0];
     if (!rel) { if (manual) notify(`You have the latest version (${VERSION}).`); return; }
     const version = rel.tag_name.replace(/^v/, '');
@@ -494,14 +495,26 @@ function autoInstall() {
   update.installing = true;
   execFile('pkexec', [UPDATE_HELPER], { timeout: 15 * 60e3 }, (err, _out, errOut) => {
     update.installing = false; update.pendingAuto = null;
-    if (!err) { state.updatedTo = version; saveState(); restartAfterInstall(); return; }
-    if (err.code === 3) return;                                   // nothing newer after all
-    // Refused (126/127: no active session, or the rule was changed) or failed: fall back to the
-    // download-and-ask route for the rest of this session.
+    if (!err) { state.updatedTo = version; saveState(); restartWhenHidden(); return; }
+    if (err.code === 3) {                 // nothing newer — but the package may already be newer than us
+      if (newer(installedVersion(), VERSION)) restartWhenHidden();
+      return;
+    }
     console.error('auto update:', String(errOut || err.message).trim().split('\n').pop());
-    update.autoRefused = true;
-    checkForUpdate();
+    // Refused (126/127: not the active session, or the rule was changed): offer the
+    // download-and-ask route for the rest of this session. Anything else (network, a busy package
+    // manager) is tried again at the next check.
+    if (err.code === 126 || err.code === 127) { update.autoRefused = true; checkForUpdate(); }
   });
+}
+function installedVersion() {
+  try { return require('child_process').execFileSync('dpkg-query', ['-W', '-f=${Version}', 'newsdesk'], { encoding: 'utf8' }).trim(); }
+  catch { return VERSION; }
+}
+// The install takes minutes; if the popup was opened meanwhile, restart only once it is hidden.
+function restartWhenHidden() {
+  if (win && win.isVisible()) { update.restartPending = true; return; }
+  restartAfterInstall();
 }
 // After an install: restart the feed server on the new code, then this app.
 function restartAfterInstall(file) {
