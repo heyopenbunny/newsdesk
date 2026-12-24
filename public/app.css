@@ -445,6 +445,9 @@ html { scrollbar-gutter: stable; }
 .follow-chip { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; font-size: 13px; font-weight: 600; color: var(--accent); border-color: var(--accent); }
 .follow-chip svg { margin: 0; color: currentColor; }
 .follow-chip[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+/* outrank the dark-theme pressed-chip text colour (meant for solid accent chips) */
+:root[data-theme="dark"] .follow-chip[aria-pressed="true"] { color: var(--accent); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme]) .follow-chip[aria-pressed="true"] { color: var(--accent); } }
 .search-fixed { margin: 0 2px 8px; font-size: 13px; color: var(--muted); }
 .link-inline { color: var(--accent); font: inherit; padding: 0; }
 .search-list { display: flex; flex-direction: column; }
