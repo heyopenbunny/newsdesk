@@ -1,4 +1,5 @@
 // Postgres pool (project-local cluster, see README) + idempotent migration.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import pg from 'pg';
 import pgvector from 'pgvector/pg';
@@ -20,10 +21,18 @@ export async function migrate() {
   // The server and the collector start together and both migrate: on an empty database two
   // CREATE TABLE IF NOT EXISTS for the same table at once fail ("duplicate key … pg_type"), which
   // crashed the server on a fresh install. One at a time: the second waits, then finds it all done.
+  // And only when schema.sql changed: re-running it takes a lock on every table in turn, and the
+  // second process doing that while the first was already adding feeds deadlocked (feeds → users).
+  const hash = crypto.createHash('sha256').update(sql).digest('hex');
   const c = await pool.connect();
   try {
     await c.query('SELECT pg_advisory_lock(4600001)');
-    await c.query(sql);
+    await c.query(`CREATE TABLE IF NOT EXISTS schema_state (id int PRIMARY KEY, hash text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
+    const { rows: [done] } = await c.query(`SELECT hash FROM schema_state WHERE id = 1`);
+    if (done?.hash !== hash) {
+      await c.query(sql);
+      await c.query(`INSERT INTO schema_state (id, hash) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET hash = $1, applied_at = now()`, [hash]);
+    }
   } finally {
     await c.query('SELECT pg_advisory_unlock(4600001)').catch(() => {});
     c.release();
