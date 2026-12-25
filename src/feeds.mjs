@@ -225,8 +225,8 @@ export async function advancedSummary(userId) {
               count(*) FILTER (WHERE NOT f.custom AND uf.enabled = false)::int + count(*) FILTER (WHERE f.custom AND coalesce(uf.enabled, false) = false)::int AS off,
               count(*) FILTER (WHERE f.custom AND f.added_by = $1)::int AS mine
        FROM feeds f LEFT JOIN user_feeds uf ON uf.feed_id = f.id AND uf.user_id = $1 WHERE f.active`, [userId]),
-    q(`SELECT trust FROM users WHERE id = $1`, [userId]),
+    q(`SELECT trust, web_news FROM users WHERE id = $1`, [userId]),
   ]);
-  return { trust: TRUST_LEVELS.includes(u?.trust) ? u.trust : null, historyDays: d.days, needDays: TRUST_HISTORY_DAYS,
+  return { trust: TRUST_LEVELS.includes(u?.trust) ? u.trust : null, webNews: u?.web_news !== false, historyDays: d.days, needDays: TRUST_HISTORY_DAYS,
     publishers: p, feeds: f, maxAdded: MAX_ADDED_FEEDS };
 }

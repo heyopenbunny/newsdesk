@@ -183,14 +183,16 @@ addEventListener('pagehide', () => { runPendingHide(); flush(true); });
 // (no flicker) and the feed keeps its scroll position. Reading time = seconds the reader was open
 // while the popup was visible and focused.
 let reader = null;
-function openStory(item, { fromNotification = false } = {}) {
-  markSeen(item.id);
+// external: a page that isn't a Newsdesk story (a Google News result, a Google search) — opened in
+// the reader but not counted as reading.
+function openStory(item, { fromNotification = false, external = false } = {}) {
+  if (!external) markSeen(item.id);
   const url = safeUrl(item.url);
   if (!url) return;
   if (reader) closeStory(false);
   settleVisibleCards();
   covered = true;
-  if (!fromNotification) track('click', item.id);   // the server already counted a notification open
+  if (!fromNotification && !external) track('click', item.id);   // the server already counted a notification open
   flush();
   const progress = h('div', { class: 'reader-progress loading' });
   const frame = h('iframe', {
@@ -228,7 +230,7 @@ function openStory(item, { fromNotification = false } = {}) {
   );
   readerRoot.replaceChildren(el);
   document.title = 'Newsdesk — reading';
-  reader = { el, id: item.id, ms: 0, last: performance.now(), returnFocus: document.activeElement, revealTimer, reveal };
+  reader = { el, id: external ? null : item.id, ms: 0, last: performance.now(), returnFocus: document.activeElement, revealTimer, reveal };
   reader.timer = setInterval(tickReader, 1000);
   el.focus({ preventScroll: true });   // keyboard users land in the reader; no ring on a button
 }
@@ -247,9 +249,9 @@ function closeStory(animate = true) {
   const r = reader;
   reader = null;
   document.title = 'Newsdesk';     // tells the desktop app to remove a top-level story view
-  track('dwell', r.id, Math.min(600, r.ms / 1000));
+  if (r.id) track('dwell', r.id, Math.min(600, r.ms / 1000));
   flush();
-  if (r.ms >= RELATED_AFTER_MS) showRelated(r.id);
+  if (r.id && r.ms >= RELATED_AFTER_MS) showRelated(r.id);
   covered = false;
   resumeVisibleCards();
   if (animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -1160,8 +1162,32 @@ async function runSearch() {
     : h('div', { class: 'search-empty' },
         h('p', { text: `Nothing about “${q}” in the last two weeks.` }),
         r.canFollow && !r.saved && !r.topic ? h('p', { class: 'note', text: 'Follow it anyway — matching stories will rise in your feed when they appear.' }) : null);
-  searchView.replaceChildren(h('section', { class: 'search-results' }, head, fixedNote, hiddenNote, list));
+  const web = h('div', { class: 'web-results' });
+  searchView.replaceChildren(h('section', { class: 'search-results' }, head, fixedNote, hiddenNote, list, web));
   scrollTo(0, 0);
+  showWebResults(web, q, r.items, my);
+}
+
+// Under the stories Newsdesk has: Google News results for the same words (switch in Advanced
+// settings), as plain rows under a small heading, then a link to the full Google search.
+async function showWebResults(box, q, local, my) {
+  let r;
+  try { r = await api(`/api/websearch?user=${encodeURIComponent(userId)}&q=${encodeURIComponent(q)}`); } catch { return; }
+  if (my !== searchSeq || !box.isConnected || !r.enabled) return;
+  const norm = (t) => String(t).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const have = new Set(local.map((it) => norm(it.title)));
+  const items = r.items.filter((it) => !have.has(norm(it.title)));
+  const google = `https://www.google.com/search?q=${encodeURIComponent(q)}`;
+  const open = (it) => (e) => { if (IN_APP) { e.preventDefault(); openStory({ ...it, outlets: 1 }, { external: true }); } };
+  box.replaceChildren(
+    h('div', { class: 'web-head' }, h('span', { text: 'From Google News' }),
+      h('a', { class: 'web-more', href: google, target: '_blank', rel: 'noopener noreferrer', onclick: open({ url: google, title: `“${q}” on Google`, publisher: 'Google' }) }, 'More on Google ', svg(ICON.external, 13))),
+    ...(items.length
+      ? items.map((it) => h('a', { class: 'mini-row web-row', href: it.url, target: '_blank', rel: 'noopener noreferrer', onclick: open(it) },
+          h('span', { class: 'saved-text' }, h('span', { class: 'saved-title', text: it.title }),
+            h('span', { class: 'saved-meta', text: `${it.publisher}${it.publishedAt ? ' · ' + ago(it.publishedAt) : ''}` }))))
+      : [h('p', { class: 'note', text: r.error ? `${r.error}.` : 'Nothing more on Google News.' })]),
+    h('p', { class: 'web-note', text: 'Your search words were sent to Google to get these. Switch this off in Advanced settings.' }));
 }
 searchInput.addEventListener('input', () => {
   clearTimeout(searchTimer); clearTimeout(suggestTimer);
@@ -1449,6 +1475,12 @@ async function showAdvanced() {
     navRow('Sources', `${plural(a.publishers.total, 'source')}${a.publishers.set ? ` · ${a.publishers.set} set by you` : ''}`, '#publishers'),
     navRow('Feeds', [plural(a.feeds.total, 'feed'), a.feeds.off ? `${a.feeds.off} off` : '', a.feeds.mine ? `${a.feeds.mine} added by you` : ''].filter(Boolean).join(' · '), '#feeds'),
     navRow('Add an RSS feed', 'Any site with an RSS or Atom feed', '#add-feed'),
+    h('h2', { text: 'Search' }),
+    h('p', { class: 'note', text: 'Show Google News results under your search results. Your search words are sent to Google, and Google sees which result you open.' }),
+    h('div', { class: 'btn-row' }, seg(a.webNews ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], async (v) => {
+      try { await api(`/api/users/${userId}`, { method: 'PATCH', body: { webNews: v === 'on' } }); } catch { toast("Couldn't save — try again"); }
+      showAdvanced();
+    }, 'Google News results in search')),
     h('h2', {}, 'Source trust ', h('span', { class: 'sub', text: ready ? '' : '· not active yet' })),
     h('p', { class: 'note', text: 'Gives a small boost to sources that are often first to report a story and mostly write their own, compared with other sources in the same language. Light: up to 10% higher in your feed. Strong: up to 20%. Sources you already read a lot get less. Anything you set under Sources always wins.' }),
     h('div', { class: 'btn-row' }, seg(trust, [['off', 'Off'], ['light', 'Light'], ['strong', 'Strong']], async (v) => {

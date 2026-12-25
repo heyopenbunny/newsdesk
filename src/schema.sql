@@ -227,6 +227,8 @@ ALTER TABLE articles ADD COLUMN IF NOT EXISTS untrusted boolean NOT NULL DEFAULT
 ALTER TABLE users ADD COLUMN IF NOT EXISTS trust text;
 ALTER TABLE users ALTER COLUMN trust DROP NOT NULL;   -- (an early 0.2.7 build had NOT NULL DEFAULT 'light')
 ALTER TABLE users ALTER COLUMN trust DROP DEFAULT;
+-- Search also shows Google News results (the search words go to Google); a switch in Advanced settings.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS web_news boolean NOT NULL DEFAULT true;
 
 -- ───────── Publisher record ─────────
 -- One row per outlet, language and day, summed up before articles are pruned (14 days), so trust

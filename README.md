@@ -74,7 +74,7 @@ by several outlets is one card.
 - **Every card can say why** — its ⋯ menu starts with "Because you read about Cricket",
   "You follow AI", "Matches your search “Delhi air”", "Top story · 9 sources"…
 - **Quick feedback** — like, save, share, *not interested*, hide a topic, hide a publisher.
-- **Search** any language, the last two weeks: suggestions from the headlines as you type,
+- **Search** any language, the last two weeks, with Google News results underneath (switchable): suggestions from the headlines as you type,
   spelling fixes, names across scripts, topic names ("AI") — and **follow a search**
   ("Sooryavanshi", "Delhi air") so matching stories rise in your feed.
 - **More like this** — after you read a story, up to three related ones (not the same story
@@ -336,6 +336,10 @@ Ideas, not promises. Each is a good first contribution:
   model runs locally. Newsdesk fetches the feeds and, for feeds without photos, the article page's
   share picture — nothing about you is sent. Feeds you add are fetched through a guard that never
   connects to this computer or your local network.
+- **Search also shows Google News results** (on by default; *Advanced settings → Search* turns it
+  off). To get them, your search words are sent to Google's public news-search feed, which Google
+  provides for personal feed readers; Google also sees which of those results you open. Nothing
+  else is sent, and Newsdesk's own results never leave your machine.
 - Your reading history lives in your own database. *Your interests → Reset my history* deletes it.
 - The bundled Postgres uses trust authentication and, like the web app, listens on
   **127.0.0.1 only**. Don't expose either to a network without adding authentication first.

@@ -572,3 +572,11 @@ html { scrollbar-gutter: stable; }
 .page-menu-backdrop { background: transparent; animation: none; }
 @keyframes drop { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .sheet.page-menu { animation: none; } }
+
+/* Google News results under a search: small heading, plain rows, a privacy line */
+.web-results:empty { display: none; }
+.web-head { display: flex; align-items: center; justify-content: space-between; margin: 18px 2px 4px; font-size: 12.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.web-more { display: inline-flex; align-items: center; gap: 3px; font-size: 13px; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--accent); text-decoration: none; min-height: 36px; padding: 0 4px; }
+.web-more:hover { text-decoration: underline; }
+.web-more:focus-visible { outline: 2px solid var(--accent); border-radius: 6px; }
+.web-note { margin: 10px 2px 4px; font-size: 12px; color: var(--muted); }

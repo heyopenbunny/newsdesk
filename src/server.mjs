@@ -18,6 +18,7 @@ import { vapidKeys, markOpened, slotsFor, readiness, MIN_PER_DAY, MAX_PER_DAY_CH
 import { offFeedIds, listFeeds, setFeedOn, previewFeed, addFeed, removeFeed, listPublishers, setPublisherPosition, advancedSummary, TRUST_LEVELS } from './feeds.mjs';
 import { FetchRefused } from './safe-fetch.mjs';
 import { fetchFeed } from './ingest.mjs';
+import { fetchText, parseFeed } from './feed-parse.mjs';
 
 const PORT = Number(process.env.PORT || 4600);
 const EVENT_TYPES = new Set(['impression', 'click', 'dwell', 'like', 'dislike', 'save', 'unsave', 'share', 'hide_source', 'hide_topic']);
@@ -244,11 +245,43 @@ app.patch('/api/users/:id', async (req, reply) => {
   if (Number.isInteger(req.body?.notifyPerDay)) await q(`UPDATE users SET notify_max=$2 WHERE id=$1`, [u.id, Math.min(MAX_PER_DAY_CHOICE, Math.max(MIN_PER_DAY, req.body.notifyPerDay))]);
   if (typeof req.body?.calm === 'boolean') await q(`UPDATE users SET calm=$2 WHERE id=$1`, [u.id, req.body.calm]);
   if (TRUST_LEVELS.includes(req.body?.trust)) await q(`UPDATE users SET trust=$2 WHERE id=$1`, [u.id, req.body.trust]);
+  if (typeof req.body?.webNews === 'boolean') await q(`UPDATE users SET web_news=$2 WHERE id=$1`, [u.id, req.body.webNews]);
   if (req.body?.unhide) await q(`UPDATE user_profiles SET hidden_topics='{}', hidden_sources='{}' WHERE user_id=$1`, [u.id]);
   // Unhide one topic or source: { unhideTopic: 'ai' } / { unhideSource: 'The Hindu' }.
   if (typeof req.body?.unhideTopic === 'string') await q(`UPDATE user_profiles SET hidden_topics = array_remove(hidden_topics, $2) WHERE user_id=$1`, [u.id, req.body.unhideTopic]);
   if (typeof req.body?.unhideSource === 'string') await q(`UPDATE user_profiles SET hidden_sources = array_remove(hidden_sources, $2) WHERE user_id=$1`, [u.id, req.body.unhideSource]);
   return { ok: true };
+});
+
+// ───────── Google News results under a search ─────────
+// Google publishes a search feed "solely for the purpose of rendering Google News results within a
+// personal feed reader for personal, non-commercial use" — what Newsdesk is. The search words go to
+// Google (said on screen; switch off in Advanced settings). Results are kept 10 minutes per query.
+const webCache = new Map();
+const WEB_TTL_MS = 10 * 60e3, WEB_MAX = 8;
+app.get('/api/websearch', async (req, reply) => {
+  const u = await getUser(req.query.user, req);
+  if (!u) return reply.code(404).send({ error: 'unknown user' });
+  if (!u.web_news) return { enabled: false, items: [] };
+  const text = cleanQuery(req.query.q);
+  if ([...text].length < 2) return { enabled: true, items: [] };
+  const hindiOnly = !u.langs.includes('en') && u.langs.includes('hi');
+  const loc = hindiOnly ? 'hl=hi&gl=IN&ceid=IN:hi' : 'hl=en-IN&gl=IN&ceid=IN:en';
+  const key = `${loc}|${text.toLowerCase()}`;
+  const hit = webCache.get(key);
+  if (hit && Date.now() - hit.at < WEB_TTL_MS) return { enabled: true, items: hit.items };
+  try {
+    const res = await fetchText(`https://news.google.com/rss/search?q=${encodeURIComponent(text)}&${loc}`, { timeoutMs: 8000 });
+    const items = parseFeed(res.text).items.slice(0, WEB_MAX).map((it) => {
+      const m = /^(.*\S)\s+-\s+([^-]{2,80})$/.exec(it.title);        // "Headline - Source"
+      return { title: m ? m[1] : it.title, publisher: m ? m[2].trim() : 'Google News', url: it.link, publishedAt: it.publishedAt };
+    }).filter((it) => /^https:\/\/news\.google\.com\//.test(it.url));
+    webCache.set(key, { at: Date.now(), items });
+    if (webCache.size > 300) webCache.delete(webCache.keys().next().value);
+    return { enabled: true, items };
+  } catch (e) {
+    return { enabled: true, items: [], error: "Couldn't reach Google News" };
+  }
 });
 
 // ───────── Advanced settings: publishers, feeds, added feeds ─────────
