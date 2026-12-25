@@ -585,6 +585,7 @@ function stateView(icon, title, text, buttons) {
 // The lead needs a sharp photo (≥ 640px wide, measured at ingest); if the day's first story's photo
 // isn't, one of the next two that is takes the lead spot.
 const LEAD_MIN_W = 640, MIN_W = 300, MIN_H = 170;
+const BIG_TOP = 10;   // the feed's first 10 stories get the full-width photo (if it's sharp enough), like each day's first
 const leadable = (it) => (it.imageW || 0) >= LEAD_MIN_W;
 // The big photo's frame: the photo's own shape, but never taller than square.
 const leadShape = (w, hgt) => (w > 0 && hgt > 0 ? String(Math.max(1, w / hgt).toFixed(3)) : '16 / 9');
@@ -612,7 +613,7 @@ function renderItems(items) {
     const newDay = item.day !== feed.lastDay;
     if (newDay) { feed.lastDay = item.day; frag.append(h('h2', { class: 'day', text: item.dayLabel })); }
     if (item.id === dividerBefore) frag.append(h('div', { class: 'seen-divider', role: 'separator' }, h('span', { text: 'Seen before' })));
-    frag.append(card(item, newDay && leadable(item)));
+    frag.append(card(item, (newDay || feed.count < BIG_TOP) && leadable(item)));
     feed.count++;
   }
   feed.list.append(frag);
