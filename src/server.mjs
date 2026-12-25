@@ -19,6 +19,7 @@ import { offFeedIds, listFeeds, setFeedOn, previewFeed, addFeed, removeFeed, lis
 import { FetchRefused } from './safe-fetch.mjs';
 import { fetchFeed } from './ingest.mjs';
 import { fetchText, parseFeed } from './feed-parse.mjs';
+import { safeFetchText } from './safe-fetch.mjs';
 
 const PORT = Number(process.env.PORT || 4600);
 const EVENT_TYPES = new Set(['impression', 'click', 'dwell', 'like', 'dislike', 'save', 'unsave', 'share', 'hide_source', 'hide_topic']);
@@ -80,7 +81,8 @@ app.get('/api/search', async (req, reply) => {
   const fixed = await correct(text, u.langs);
   if (fixed && fixed.toLowerCase() !== text.toLowerCase()) {
     const other = await run(fixed);
-    if (other.length >= items.length) { correctedFrom = text; text = fixed; items = other; }
+    // (only when it finds something: "boosted" → "boost" finding nothing just hid what was typed)
+    if (other.length > 0 && other.length >= items.length) { correctedFrom = text; text = fixed; items = other; }
   }
   const topic = topicFor(text, TOPICS);
   const t = topic && TOPICS.find((x) => x.id === topic);
@@ -259,6 +261,34 @@ app.patch('/api/users/:id', async (req, reply) => {
 // Google (said on screen; switch off in Advanced settings). Results are kept 10 minutes per query.
 const webCache = new Map();
 const WEB_TTL_MS = 10 * 60e3, WEB_MAX = 8;
+// Google's feed has no photos, only each result's source and its home page: show the source's own
+// logo instead (apple-touch-icon or the largest icon its home page declares), fetched through the
+// guard and remembered a day per site.
+const logoCache = new Map();
+async function siteLogo(home) {
+  let host;
+  try { host = new URL(home).hostname; } catch { return null; }
+  const hit = logoCache.get(host);
+  if (hit && Date.now() - hit.at < 864e5) return hit.url;
+  let url = null;
+  try {
+    const res = await safeFetchText(`https://${host}/`, { timeoutMs: 4000, maxBytes: 1.5e6 });
+    const icons = [];
+    for (const m of res.text.slice(0, 200000).matchAll(/<link\b[^>]{0,600}>/gi)) {
+      const tag = m[0], rel = /rel=["']?([^"'>]+)/i.exec(tag)?.[1]?.toLowerCase() || '';
+      if (!/icon/.test(rel) || /mask-icon/.test(rel)) continue;
+      const href = /href=(?:"([^"]+)"|'([^']+)'|([^\s"'>]+))/i.exec(tag)?.slice(1).find(Boolean);
+      if (!href) continue;
+      const size = Number(/sizes=["']?(\d+)/i.exec(tag)?.[1]) || (/apple-touch/.test(rel) ? 180 : 16);
+      try { icons.push({ href: new URL(href.replace(/&amp;/g, '&'), res.url).href, size: size + (/apple-touch/.test(rel) ? 1 : 0) }); } catch {}
+    }
+    const best = icons.filter((i) => /^https:/.test(i.href)).sort((a, b) => b.size - a.size)[0];
+    url = best ? best.href : `https://${host}/favicon.ico`;
+  } catch { url = null; }
+  logoCache.set(host, { url, at: Date.now() });
+  if (logoCache.size > 2000) logoCache.delete(logoCache.keys().next().value);
+  return url;
+}
 app.get('/api/websearch', async (req, reply) => {
   const u = await getUser(req.query.user, req);
   if (!u) return reply.code(404).send({ error: 'unknown user' });
@@ -272,10 +302,14 @@ app.get('/api/websearch', async (req, reply) => {
   if (hit && Date.now() - hit.at < WEB_TTL_MS) return { enabled: true, items: hit.items };
   try {
     const res = await fetchText(`https://news.google.com/rss/search?q=${encodeURIComponent(text)}&${loc}`, { timeoutMs: 8000 });
-    const items = parseFeed(res.text).items.slice(0, WEB_MAX).map((it) => {
+    const homes = [...res.text.matchAll(/<item>[\s\S]*?<\/item>/g)].map((m) => /<source url="([^"]+)"/.exec(m[0])?.[1] || null);
+    const items = parseFeed(res.text).items.slice(0, WEB_MAX).map((it, i) => {
       const m = /^(.*\S)\s+-\s+([^-]{2,80})$/.exec(it.title);        // "Headline - Source"
-      return { title: m ? m[1] : it.title, publisher: m ? m[2].trim() : 'Google News', url: it.link, publishedAt: it.publishedAt };
+      return { title: m ? m[1] : it.title, publisher: m ? m[2].trim() : 'Google News', url: it.link, publishedAt: it.publishedAt, home: homes[i] };
     }).filter((it) => /^https:\/\/news\.google\.com\//.test(it.url));
+    // Logos: at most 3 s in all; whatever isn't ready shows the source's initial instead.
+    await Promise.race([Promise.all(items.map(async (it) => { it.logo = it.home ? await siteLogo(it.home) : null; })), new Promise((r) => setTimeout(r, 3000))]);
+    for (const it of items) { it.logo ??= null; delete it.home; }
     webCache.set(key, { at: Date.now(), items });
     if (webCache.size > 300) webCache.delete(webCache.keys().next().value);
     return { enabled: true, items };

@@ -1118,7 +1118,7 @@ async function runSearch() {
   showResultsView();
   const q = r.query;                                           // corrected spelling, if any
   const head = h('div', { class: 'search-head' });
-  const count = h('span', { class: 'search-count' }, h('b', { text: q }), ` · ${r.items.length >= 30 ? '30+' : r.items.length} ${r.items.length === 1 ? 'story' : 'stories'}`);
+  const count = h('span', { class: 'search-count' }, h('b', { text: q }), r.items.length ? ` · ${r.items.length >= 30 ? '30+' : r.items.length} ${r.items.length === 1 ? 'story' : 'stories'}` : '');
   const follow = h('button', { class: 'chip follow-chip' });
   if (r.topic) {
     // "ai" is the AI topic: follow/unfollow the topic itself, no separate saved search.
@@ -1159,9 +1159,9 @@ async function runSearch() {
   const hiddenNote = r.topic?.hidden ? h('p', { class: 'note', text: `You've hidden ${r.topic.label} — its stories are left out. Unhide it in ⋮ → Your interests.` }) : null;
   const list = r.items.length
     ? h('div', { class: 'search-list' }, ...r.items.map((it) => miniRow(it, { words: r.words })))
-    : h('div', { class: 'search-empty' },
-        h('p', { text: `Nothing about “${q}” in the last two weeks.` }),
-        r.canFollow && !r.saved && !r.topic ? h('p', { class: 'note', text: 'Follow it anyway — matching stories will rise in your feed when they appear.' }) : null);
+    : h('p', { class: 'search-none', text: r.canFollow && !r.saved && !r.topic
+        ? 'No stories in Newsdesk from the last two weeks. Follow it to see matching stories in your feed when they appear.'
+        : 'No stories in Newsdesk from the last two weeks.' });
   const web = h('div', { class: 'web-results' });
   searchView.replaceChildren(h('section', { class: 'search-results' }, head, fixedNote, hiddenNote, list, web));
   scrollTo(0, 0);
@@ -1183,9 +1183,16 @@ async function showWebResults(box, q, local, my) {
     h('div', { class: 'web-head' }, h('span', { text: 'From Google News' }),
       h('a', { class: 'web-more', href: google, target: '_blank', rel: 'noopener noreferrer', onclick: open({ url: google, title: `“${q}” on Google`, publisher: 'Google' }) }, 'More on Google ', svg(ICON.external, 13))),
     ...(items.length
-      ? items.map((it) => h('a', { class: 'mini-row web-row', href: it.url, target: '_blank', rel: 'noopener noreferrer', onclick: open(it) },
-          h('span', { class: 'saved-text' }, h('span', { class: 'saved-title', text: it.title }),
-            h('span', { class: 'saved-meta', text: `${it.publisher}${it.publishedAt ? ' · ' + ago(it.publishedAt) : ''}` }))))
+      ? items.map((it) => {
+          // The source's logo (Google's feed has no photos); its initial if there's none.
+          const tile = h('span', { class: 'web-logo', 'aria-hidden': 'true' }, h('span', { class: 'web-initial', text: (it.publisher.trim()[0] || '?').toUpperCase() }));
+          const logo = safeUrl(it.logo);
+          if (logo) tile.append(h('img', { src: logo, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onload: (e) => { if (e.target.naturalWidth >= 32) tile.classList.add('has-img'); else e.target.remove(); }, onerror: (e) => e.target.remove() }));
+          return h('a', { class: 'mini-row web-row', href: it.url, target: '_blank', rel: 'noopener noreferrer', onclick: open(it) },
+            h('span', { class: 'saved-text' }, h('span', { class: 'saved-title', text: it.title }),
+              h('span', { class: 'saved-meta', text: `${it.publisher}${it.publishedAt ? ' · ' + ago(it.publishedAt) : ''}` })),
+            tile);
+        })
       : [h('p', { class: 'note', text: r.error ? `${r.error}.` : 'Nothing more on Google News.' })]),
     h('p', { class: 'web-note', text: 'Your search words were sent to Google to get these. Switch this off in Advanced settings.' }));
 }
