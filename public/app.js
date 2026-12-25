@@ -1180,40 +1180,42 @@ async function showWebResults(box, q, local, my, webAsk) {
   if (!r || !r.enabled) { box.replaceChildren(); return; }
   const norm = (t) => String(t).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const have = new Set(local.map((it) => norm(it.title)));
-  const items = r.items.filter((it) => !have.has(norm(it.title))).slice(0, 5);   // the top 5; the rest is behind “More on Google”
+  const items = r.items.filter((it) => !have.has(norm(it.title)));
   const google = `https://www.google.com/search?q=${encodeURIComponent(q)}`;
   const open = (it) => (e) => { if (IN_APP) { e.preventDefault(); openStory({ ...it, outlets: 1 }, { external: true }); } };
+  // Only results with the story's own photo are shown (found on the source's site), at most 5, in
+  // Google's order; each appears as soon as its photo is found. Results without one are skipped.
+  const SHOW = 5;
+  const list = h('div', { class: 'web-list' });
+  const wait = h('p', { class: 'note web-wait', text: 'Looking for stories with photos…' });
+  const shown = [];                                  // [index, row]
+  const add = (i, it, photo) => {
+    if (my !== searchSeq || !box.isConnected || shown.length >= SHOW) return;
+    const row = h('a', { class: 'mini-row web-row', href: it.url, target: '_blank', rel: 'noopener noreferrer', onclick: open(it) },
+      h('span', { class: 'saved-text' }, h('span', { class: 'saved-title', text: it.title }),
+        h('span', { class: 'saved-meta', text: `${it.publisher}${it.publishedAt ? ' · ' + ago(it.publishedAt) : ''}` })),
+      h('img', { class: 'web-photo', src: photo, alt: '', referrerpolicy: 'no-referrer', onerror: (e) => { e.target.closest('.web-row')?.remove(); } }));
+    const after = shown.filter(([j]) => j < i).length;          // keep Google's order
+    shown.splice(after, 0, [i, row]);
+    list.insertBefore(row, list.children[after] || null);
+    wait.remove();
+  };
+  let pending = items.length;
+  const settled = () => { if (--pending === 0 && !shown.length && box.isConnected && my === searchSeq) wait.textContent = 'No Google News stories with photos for this. More on Google above.'; };
+  items.forEach((it, i) => {
+    if (safeUrl(it.image)) { add(i, it, it.image); settled(); return; }
+    if (it.done) { settled(); return; }
+    api(`/api/webphoto?user=${encodeURIComponent(userId)}&url=${encodeURIComponent(it.url)}`)
+      .then((p) => { const photo = safeUrl(p.image); if (photo) add(i, it, photo); })
+      .catch(() => {}).finally(settled);
+  });
+  if (!items.length) wait.textContent = r.error ? `${r.error}.` : 'Nothing more on Google News.';
   box.replaceChildren(
     h('div', { class: 'web-head' }, h('span', { text: 'From Google News' }),
-      h('a', { class: 'web-more', href: google, target: '_blank', rel: 'noopener noreferrer', onclick: open({ url: google, title: `“${q}” on Google`, publisher: 'Google' }) }, 'More on Google ', svg(ICON.external, 13))),
-    ...(items.length
-      ? items.map((it) => {
-          // Picture slot: the source's initial at once; the story's photo (found on the source's own
-          // site) or else the site's logo replaces it as soon as it arrives — row by row.
-          const tile = h('span', { class: 'web-logo', 'aria-hidden': 'true' }, h('span', { class: 'web-initial', text: (it.publisher.trim()[0] || '?').toUpperCase() }));
-          const showLogo = (url) => {
-            const logo = safeUrl(url);
-            if (logo && !tile.querySelector('img')) tile.append(h('img', { src: logo, alt: '', referrerpolicy: 'no-referrer', onload: (e) => { if (e.target.naturalWidth >= 32) tile.classList.add('has-img'); else e.target.remove(); }, onerror: (e) => e.target.remove() }));
-          };
-          const showPhoto = (url) => {
-            const photo = safeUrl(url);
-            if (photo && tile.isConnected) tile.replaceWith(h('img', { class: 'web-photo', src: photo, alt: '', referrerpolicy: 'no-referrer', onerror: (e) => e.target.replaceWith(tile) }));
-          };
-          const row = h('a', { class: 'mini-row web-row', href: it.url, target: '_blank', rel: 'noopener noreferrer', onclick: open(it) },
-            h('span', { class: 'saved-text' }, h('span', { class: 'saved-title', text: it.title }),
-              h('span', { class: 'saved-meta', text: `${it.publisher}${it.publishedAt ? ' · ' + ago(it.publishedAt) : ''}` })),
-            tile);
-          queueMicrotask(() => {
-            if (it.image) return showPhoto(it.image);
-            showLogo(it.logo);
-            if (it.done) return;
-            api(`/api/webphoto?user=${encodeURIComponent(userId)}&url=${encodeURIComponent(it.url)}`)
-              .then((p) => { if (my !== searchSeq) return; if (p.image) showPhoto(p.image); else showLogo(p.logo); })
-              .catch(() => {});
-          });
-          return row;
-        })
-      : [h('p', { class: 'note', text: r.error ? `${r.error}.` : 'Nothing more on Google News.' })]),
+      // Google search opens in the real browser (signed in, its own cookies): embedded in the reader,
+      // Google treats it as unusual traffic and asks for a CAPTCHA.
+      h('a', { class: 'web-more', href: google, target: '_blank', rel: 'noopener noreferrer', title: 'Opens in your browser' }, 'More on Google ', svg(ICON.external, 13))),
+    list, wait,
     h('p', { class: 'web-note', text: 'Your search words were sent to Google to get these. Switch this off in Advanced settings.' }));
 }
 searchInput.addEventListener('input', () => {

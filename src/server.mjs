@@ -260,7 +260,7 @@ app.patch('/api/users/:id', async (req, reply) => {
 // personal feed reader for personal, non-commercial use" — what Newsdesk is. The search words go to
 // Google (said on screen; switch off in Advanced settings). Results are kept 10 minutes per query.
 const webCache = new Map();
-const WEB_TTL_MS = 10 * 60e3, WEB_MAX = 8;
+const WEB_TTL_MS = 10 * 60e3, WEB_MAX = 15;   // candidates: only those with a story photo are shown (5)
 // Pictures: the story's own photo when it can be found on the source's site, else the site's logo
 // (src/web-photos.mjs).
 const webItems = new Map();          // Google result link → { home, title }: what /api/webphoto may look up
