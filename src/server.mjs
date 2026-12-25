@@ -19,7 +19,8 @@ import { offFeedIds, listFeeds, setFeedOn, previewFeed, addFeed, removeFeed, lis
 import { FetchRefused } from './safe-fetch.mjs';
 import { fetchFeed } from './ingest.mjs';
 import { fetchText, parseFeed } from './feed-parse.mjs';
-import { siteLogo, storyPhoto, knownPicture } from './web-photos.mjs';
+import { storyPhoto, knownPicture } from './web-photos.mjs';
+import { stripHtml } from './feed-parse.mjs';
 
 const PORT = Number(process.env.PORT || 4600);
 const EVENT_TYPES = new Set(['impression', 'click', 'dwell', 'like', 'dislike', 'save', 'unsave', 'share', 'hide_source', 'hide_topic']);
@@ -270,9 +271,8 @@ app.get('/api/webphoto', async (req, reply) => {
   const u = await getUser(req.query.user, req);
   if (!u) return reply.code(404).send({ error: 'unknown user' });
   const it = webItems.get(String(req.query.url || ''));
-  if (!it || !it.home) return { image: null, logo: null };
-  const [image, logo] = await Promise.all([storyPhoto(it.home, it.title, String(req.query.url)), siteLogo(it.home)]);
-  return { image, logo };
+  if (!it || !it.home) return { image: null };
+  return { image: await storyPhoto(it.home, it.title, String(req.query.url)) };
 });
 app.get('/api/websearch', async (req, reply) => {
   const u = await getUser(req.query.user, req);
@@ -287,17 +287,23 @@ app.get('/api/websearch', async (req, reply) => {
   if (hit && Date.now() - hit.at < WEB_TTL_MS) return { enabled: true, items: hit.items };
   try {
     const res = await fetchText(`https://news.google.com/rss/search?q=${encodeURIComponent(text)}&${loc}`, { timeoutMs: 8000 });
-    const homes = [...res.text.matchAll(/<item>[\s\S]*?<\/item>/g)].map((m) => /<source url="([^"]+)"/.exec(m[0])?.[1] || null);
-    const items = parseFeed(res.text).items.slice(0, WEB_MAX).map((it, i) => {
-      const m = /^(.*\S)\s+-\s+([^-]{2,80})$/.exec(it.title);        // "Headline - Source"
-      return { title: m ? m[1] : it.title, publisher: m ? m[2].trim() : 'Google News', url: it.link, publishedAt: it.publishedAt, home: homes[i] };
-    }).filter((it) => /^https:\/\/news\.google\.com\//.test(it.url));
+    parseFeed(res.text);                                                 // (throws if it isn't a feed)
+    // Each <item> read on its own, so a headline always stays with its own source.
+    const items = [...res.text.matchAll(/<item>([\s\S]*?)<\/item>/g)].map((m) => {
+      const x = m[1];
+      const title = stripHtml(/<title>([\s\S]*?)<\/title>/.exec(x)?.[1] || '');
+      const link = (/<link>([\s\S]*?)<\/link>/.exec(x)?.[1] || '').trim();
+      const date = new Date(/<pubDate>([\s\S]*?)<\/pubDate>/.exec(x)?.[1] || '');
+      const s2 = /^(.*\S)\s+-\s+([^-]{2,80})$/.exec(title);          // "Headline - Source"
+      return { title: s2 ? s2[1] : title, publisher: s2 ? s2[2].trim() : 'Google News', url: link,
+        publishedAt: isNaN(date) ? null : date, home: /<source url="([^"]+)"/.exec(x)?.[1] || null };
+    }).filter((it) => it.title && /^https:\/\/news\.google\.com\//.test(it.url)).slice(0, WEB_MAX);
     // Headlines go out at once; pictures are fetched per row afterwards (/api/webphoto), so each
     // appears as soon as it's found. Already-known pictures come along now.
     for (const it of items) {
       webItems.set(it.url, { home: it.home, title: it.title });
       if (webItems.size > 3000) webItems.delete(webItems.keys().next().value);
-      Object.assign(it, it.home ? knownPicture(it.home, it.url) : { image: null, logo: null, done: true });
+      Object.assign(it, it.home ? knownPicture(it.url) : { image: null, done: true });
       delete it.home;
     }
     webCache.set(key, { at: Date.now(), items });

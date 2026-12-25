@@ -369,7 +369,7 @@ async function copyText(text) {
 async function shareStory(item, opener) {
   const url = safeUrl(item.url);
   if (!url) return;
-  track('share', item.id);
+  if (item.id) track('share', item.id);   // (a Google News result isn't a Newsdesk story)
   flush();
   if (!IN_APP && navigator.share) { try { await navigator.share({ title: item.title, url }); } catch {} return; }
   const text = item.title ? `${item.title} ${url}` : url;
@@ -1108,7 +1108,7 @@ async function runSearch() {
   searchSkeleton();
   // Google News is asked at the same time (it often answers first), but shown only under Newsdesk's
   // own results, which appear the moment they're ready.
-  const webAsk = api(`/api/websearch?user=${encodeURIComponent(userId)}&q=${encodeURIComponent(text)}`).catch(() => null);
+  const webAsk = api(`/api/websearch?user=${encodeURIComponent(userId)}&q=${encodeURIComponent(text)}`, { signal: searchAbort.signal }).catch(() => null);
   let r;
   try { r = await api(`/api/search?user=${encodeURIComponent(userId)}&q=${encodeURIComponent(text)}`, { signal: searchAbort.signal }); }
   catch (e) {
@@ -1168,12 +1168,12 @@ async function runSearch() {
   const web = h('div', { class: 'web-results' });
   searchView.replaceChildren(h('section', { class: 'search-results' }, head, fixedNote, hiddenNote, list, web));
   scrollTo(0, 0);
-  showWebResults(web, q, r.items, my, webAsk);
+  showWebResults(web, text, r.items, my, webAsk, searchAbort.signal);
 }
 
 // Under the stories Newsdesk has: Google News results for the same words (switch in Advanced
 // settings), as plain rows under a small heading, then a link to the full Google search.
-async function showWebResults(box, q, local, my, webAsk) {
+async function showWebResults(box, q, local, my, webAsk, signal) {
   box.replaceChildren(h('div', { class: 'web-head' }, h('span', { text: 'From Google News' })), h('p', { class: 'note web-wait', text: 'Looking…' }));
   const r = await webAsk;
   if (my !== searchSeq || !box.isConnected) return;
@@ -1189,26 +1189,42 @@ async function showWebResults(box, q, local, my, webAsk) {
   const list = h('div', { class: 'web-list' });
   const wait = h('p', { class: 'note web-wait', text: 'Looking for stories with photos…' });
   const shown = [];                                  // [index, row]
+  const live = () => my === searchSeq && box.isConnected;
   const add = (i, it, photo) => {
-    if (my !== searchSeq || !box.isConnected || shown.length >= SHOW) return;
-    const row = h('a', { class: 'mini-row web-row', href: it.url, target: '_blank', rel: 'noopener noreferrer', onclick: open(it) },
+    if (!live() || shown.length >= SHOW) return;
+    const entry = [i, null];
+    const row = h('a', { class: 'mini-row web-row', href: it.url, target: '_blank', rel: 'noopener noreferrer', onclick: open({ ...it, image: photo }) },
       h('span', { class: 'saved-text' }, h('span', { class: 'saved-title', text: it.title }),
         h('span', { class: 'saved-meta', text: `${it.publisher}${it.publishedAt ? ' · ' + ago(it.publishedAt) : ''}` })),
-      h('img', { class: 'web-photo', src: photo, alt: '', referrerpolicy: 'no-referrer', onerror: (e) => { e.target.closest('.web-row')?.remove(); } }));
+      h('img', { class: 'web-photo', src: photo, alt: '', referrerpolicy: 'no-referrer', onerror: () => {
+        // A photo that won't load drops its row (and its place in the count); the next found takes it.
+        row.remove(); shown.splice(shown.indexOf(entry), 1);
+        if (!shown.length && !wait.isConnected && live()) { wait.textContent = 'No Google News stories with photos for this. More on Google above.'; list.after(wait); }
+        next();
+      } }));
+    entry[1] = row;
     const after = shown.filter(([j]) => j < i).length;          // keep Google's order
-    shown.splice(after, 0, [i, row]);
+    shown.splice(after, 0, entry);
     list.insertBefore(row, list.children[after] || null);
     wait.remove();
   };
-  let pending = items.length;
-  const settled = () => { if (--pending === 0 && !shown.length && box.isConnected && my === searchSeq) wait.textContent = 'No Google News stories with photos for this. More on Google above.'; };
-  items.forEach((it, i) => {
-    if (safeUrl(it.image)) { add(i, it, it.image); settled(); return; }
-    if (it.done) { settled(); return; }
-    api(`/api/webphoto?user=${encodeURIComponent(userId)}&url=${encodeURIComponent(it.url)}`)
-      .then((p) => { const photo = safeUrl(p.image); if (photo) add(i, it, photo); })
-      .catch(() => {}).finally(settled);
-  });
+  // Photo lookups: at most 6 at a time, none once 5 rows are shown, all stopped when the search
+  // changes (they'd otherwise hold the browser's connections to Newsdesk).
+  const queue = items.map((it, i) => [i, it]);
+  let running = 0, finished = 0;
+  const done = () => { if (++finished === items.length && !shown.length && live()) wait.textContent = 'No Google News stories with photos for this. More on Google above.'; };
+  const next = () => {
+    while (running < 6 && queue.length && shown.length < SHOW && live()) {
+      const [i, it] = queue.shift();
+      if (safeUrl(it.image)) { add(i, it, it.image); done(); continue; }
+      if (it.done) { done(); continue; }
+      running++;
+      api(`/api/webphoto?user=${encodeURIComponent(userId)}&url=${encodeURIComponent(it.url)}`, { signal })
+        .then((p) => { const photo = safeUrl(p.image); if (photo) add(i, it, photo); })
+        .catch(() => {}).finally(() => { running--; done(); next(); });
+    }
+  };
+  next();
   if (!items.length) wait.textContent = r.error ? `${r.error}.` : 'Nothing more on Google News.';
   box.replaceChildren(
     h('div', { class: 'web-head' }, h('span', { text: 'From Google News' }),
@@ -1216,7 +1232,7 @@ async function showWebResults(box, q, local, my, webAsk) {
       // Google treats it as unusual traffic and asks for a CAPTCHA.
       h('a', { class: 'web-more', href: google, target: '_blank', rel: 'noopener noreferrer', title: 'Opens in your browser' }, 'More on Google ', svg(ICON.external, 13))),
     list, wait,
-    h('p', { class: 'web-note', text: 'Your search words were sent to Google to get these. Switch this off in Advanced settings.' }));
+    h('p', { class: 'web-note', text: 'Your search words were sent to Google to get these, and the news sites were asked for their photos. Switch this off in Advanced settings.' }));
 }
 searchInput.addEventListener('input', () => {
   clearTimeout(searchTimer); clearTimeout(suggestTimer);
@@ -1505,7 +1521,7 @@ async function showAdvanced() {
     navRow('Feeds', [plural(a.feeds.total, 'feed'), a.feeds.off ? `${a.feeds.off} off` : '', a.feeds.mine ? `${a.feeds.mine} added by you` : ''].filter(Boolean).join(' · '), '#feeds'),
     navRow('Add an RSS feed', 'Any site with an RSS or Atom feed', '#add-feed'),
     h('h2', { text: 'Search' }),
-    h('p', { class: 'note', text: 'Show Google News results under your search results. Your search words are sent to Google, and Google sees which result you open.' }),
+    h('p', { class: 'note', text: 'Show Google News results under your search results. Your search words are sent to Google, and Google sees which result you open. To find each story\u2019s photo, Newsdesk also visits those news sites.' }),
     h('div', { class: 'btn-row' }, seg(a.webNews ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], async (v) => {
       try { await api(`/api/users/${userId}`, { method: 'PATCH', body: { webNews: v === 'on' } }); } catch { toast("Couldn't save — try again"); }
       showAdvanced();

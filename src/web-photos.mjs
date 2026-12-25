@@ -12,47 +12,36 @@ import { parseFeed, pagePhoto } from './feed-parse.mjs';
 import { feedLinksIn } from './feeds.mjs';
 import { q } from './db.mjs';
 
-const PAGE_TTL_MS = 30 * 60e3, FEED_TTL_MS = 15 * 60e3, PHOTO_TTL_MS = 24 * 3600e3;
-const pages = new Map(), feeds = new Map(), photos = new Map(), logos = new Map();
+const PAGE_TTL_MS = 30 * 60e3, FEED_TTL_MS = 15 * 60e3, PHOTO_TTL_MS = 24 * 3600e3, MISS_TTL_MS = 3600e3;
+const pages = new Map(), feeds = new Map(), photos = new Map();
 const remember = (map, key, value, max = 2000) => { map.set(key, { at: Date.now(), value }); if (map.size > max) map.delete(map.keys().next().value); return value; };
 const recall = (map, key, ttl) => { const hit = map.get(key); return hit && Date.now() - hit.at < ttl ? hit : null; };
 
-// One fetch of a site's home page, shared by the logo and the story search (a pending fetch is shared too).
+// A site's home page, boiled down to what the story search uses — its feed links and its links'
+// text — so the cache holds kilobytes, not whole pages (a pending fetch is shared).
 function homePage(home) {
   let host;
   try { host = new URL(home).hostname; } catch { return Promise.resolve(null); }
   const hit = recall(pages, host, PAGE_TTL_MS);
   if (hit) return hit.value;
-  const p = safeFetchText(`https://${host}/`, { timeoutMs: 4000, maxBytes: 2e6 }).catch(() => null);
-  remember(pages, host, p, 500);
+  const p = safeFetchText(`https://${host}/`, { timeoutMs: 4000, maxBytes: 2e6 }).then((res) => {
+    const links = [];
+    for (const m of res.text.slice(0, 1500000).matchAll(/<a\b([^>]{0,800})>([\s\S]{0,600}?)<\/a>/gi)) {
+      const text = m[2].replace(/<[^>]{0,500}>/g, ' ').replace(/\s+/g, ' ').trim();
+      const href = /href=(?:"([^"]+)"|'([^']+)')/i.exec(m[1])?.slice(1).find(Boolean);
+      if (text.length >= 20 && href) links.push([text.slice(0, 300), href.replace(/&amp;/g, '&')]);
+      if (links.length >= 600) break;
+    }
+    return { url: res.url, feeds: feedLinksIn(res.text, res.url).slice(0, 3), links };
+  }).catch(() => null);
+  remember(pages, host, p, 200);
   return p;
 }
 
 // What's already known, without fetching anything (so results can be shown at once).
-export function knownPicture(home, key) {
-  let host = null; try { host = new URL(home).hostname; } catch {}
-  return { image: recall(photos, key, PHOTO_TTL_MS)?.value ?? null, logo: host ? recall(logos, host, PHOTO_TTL_MS)?.value ?? null : null,
-    done: !!recall(photos, key, PHOTO_TTL_MS) };
-}
-
-export async function siteLogo(home) {
-  let host;
-  try { host = new URL(home).hostname; } catch { return null; }
-  const hit = recall(logos, host, PHOTO_TTL_MS);
-  if (hit) return hit.value;
-  const res = await homePage(home);
-  if (!res) return remember(logos, host, null);
-  const icons = [];
-  for (const m of res.text.slice(0, 200000).matchAll(/<link\b[^>]{0,600}>/gi)) {
-    const tag = m[0], rel = /rel=["']?([^"'>]+)/i.exec(tag)?.[1]?.toLowerCase() || '';
-    if (!/icon/.test(rel) || /mask-icon/.test(rel)) continue;
-    const href = /href=(?:"([^"]+)"|'([^']+)'|([^\s"'>]+))/i.exec(tag)?.slice(1).find(Boolean);
-    if (!href) continue;
-    const size = Number(/sizes=["']?(\d+)/i.exec(tag)?.[1]) || (/apple-touch/.test(rel) ? 180 : 16);
-    try { icons.push({ href: new URL(href.replace(/&amp;/g, '&'), res.url).href, size: size + (/apple-touch/.test(rel) ? 1 : 0) }); } catch {}
-  }
-  const best = icons.filter((i) => /^https:/.test(i.href)).sort((a, b) => b.size - a.size)[0];
-  return remember(logos, host, best ? best.href : `https://${host}/favicon.ico`);
+export function knownPicture(key) {
+  const hit = recall(photos, key, PHOTO_TTL_MS);
+  return { image: hit?.value ?? null, done: !!hit && (hit.value || Date.now() - hit.at < MISS_TTL_MS) };
 }
 
 // Same headline? Google shortens some; sites add a section prefix to others.
@@ -80,7 +69,7 @@ const isPhoto = (u) => typeof u === 'string' && /^https:\/\//.test(u) && !/\.(sv
 
 export async function storyPhoto(home, title, key) {
   const hit = recall(photos, key, PHOTO_TTL_MS);
-  if (hit) return hit.value;
+  if (hit && (hit.value || Date.now() - hit.at < MISS_TTL_MS)) return hit.value;   // a miss is retried after an hour
   let photo = null;
   try {
     // 0. a story Newsdesk already collected from the same site (any subdomain)
@@ -98,7 +87,7 @@ export async function storyPhoto(home, title, key) {
       let link = null;
       // 1. the site's own feed(s)
       // (sites that don't declare a feed often still have one at /feed or /rss)
-      const declared = feedLinksIn(res.text, res.url);
+      const declared = res.feeds;
       const tryFeeds = declared.length ? declared.slice(0, 2) : [new URL('/feed', res.url).href, new URL('/rss', res.url).href];
       for (const f of tryFeeds) {
         const item = (await siteFeed(f)).find((it) => sameHeadline(it.title, title));
@@ -106,13 +95,8 @@ export async function storyPhoto(home, title, key) {
       }
       // 2. a home-page link whose text is the headline
       if (!photo && !link) {
-        for (const m of res.text.slice(0, 1500000).matchAll(/<a\b([^>]{0,800})>([\s\S]{0,600}?)<\/a>/gi)) {
-          const text = m[2].replace(/<[^>]{0,500}>/g, ' ');
-          if (!sameHeadline(text, title)) continue;
-          const href = /href=(?:"([^"]+)"|'([^']+)')/i.exec(m[1])?.slice(1).find(Boolean);
-          if (href) { try { link = new URL(href.replace(/&amp;/g, '&'), res.url).href; } catch {} }
-          if (link) break;
-        }
+        const found = res.links.find(([text]) => sameHeadline(text, title));
+        if (found) { try { link = new URL(found[1], res.url).href; } catch {} }
       }
       // 3. the story page's share picture
       if (!photo && link && /^https?:\/\//.test(link)) {
