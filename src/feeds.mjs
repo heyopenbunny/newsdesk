@@ -71,7 +71,7 @@ export function outletName(title, host) {
 }
 
 // A home page instead of a feed: its <link rel="alternate" type="application/rss+xml">.
-function feedLinksIn(html, base) {
+export function feedLinksIn(html, base) {
   const out = [];
   for (const m of html.slice(0, 300000).matchAll(/<link\b[^>]{0,2000}>/gi)) {
     const tag = m[0];

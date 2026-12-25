@@ -19,7 +19,7 @@ import { offFeedIds, listFeeds, setFeedOn, previewFeed, addFeed, removeFeed, lis
 import { FetchRefused } from './safe-fetch.mjs';
 import { fetchFeed } from './ingest.mjs';
 import { fetchText, parseFeed } from './feed-parse.mjs';
-import { safeFetchText } from './safe-fetch.mjs';
+import { siteLogo, storyPhoto, knownPicture } from './web-photos.mjs';
 
 const PORT = Number(process.env.PORT || 4600);
 const EVENT_TYPES = new Set(['impression', 'click', 'dwell', 'like', 'dislike', 'save', 'unsave', 'share', 'hide_source', 'hide_topic']);
@@ -261,34 +261,19 @@ app.patch('/api/users/:id', async (req, reply) => {
 // Google (said on screen; switch off in Advanced settings). Results are kept 10 minutes per query.
 const webCache = new Map();
 const WEB_TTL_MS = 10 * 60e3, WEB_MAX = 8;
-// Google's feed has no photos, only each result's source and its home page: show the source's own
-// logo instead (apple-touch-icon or the largest icon its home page declares), fetched through the
-// guard and remembered a day per site.
-const logoCache = new Map();
-async function siteLogo(home) {
-  let host;
-  try { host = new URL(home).hostname; } catch { return null; }
-  const hit = logoCache.get(host);
-  if (hit && Date.now() - hit.at < 864e5) return hit.url;
-  let url = null;
-  try {
-    const res = await safeFetchText(`https://${host}/`, { timeoutMs: 4000, maxBytes: 1.5e6 });
-    const icons = [];
-    for (const m of res.text.slice(0, 200000).matchAll(/<link\b[^>]{0,600}>/gi)) {
-      const tag = m[0], rel = /rel=["']?([^"'>]+)/i.exec(tag)?.[1]?.toLowerCase() || '';
-      if (!/icon/.test(rel) || /mask-icon/.test(rel)) continue;
-      const href = /href=(?:"([^"]+)"|'([^']+)'|([^\s"'>]+))/i.exec(tag)?.slice(1).find(Boolean);
-      if (!href) continue;
-      const size = Number(/sizes=["']?(\d+)/i.exec(tag)?.[1]) || (/apple-touch/.test(rel) ? 180 : 16);
-      try { icons.push({ href: new URL(href.replace(/&amp;/g, '&'), res.url).href, size: size + (/apple-touch/.test(rel) ? 1 : 0) }); } catch {}
-    }
-    const best = icons.filter((i) => /^https:/.test(i.href)).sort((a, b) => b.size - a.size)[0];
-    url = best ? best.href : `https://${host}/favicon.ico`;
-  } catch { url = null; }
-  logoCache.set(host, { url, at: Date.now() });
-  if (logoCache.size > 2000) logoCache.delete(logoCache.keys().next().value);
-  return url;
-}
+// Pictures: the story's own photo when it can be found on the source's site, else the site's logo
+// (src/web-photos.mjs).
+const webItems = new Map();          // Google result link → { home, title }: what /api/webphoto may look up
+// One result's picture: its story photo from the source's site, else the site's logo. Only for a
+// result this server listed (no address comes from the client).
+app.get('/api/webphoto', async (req, reply) => {
+  const u = await getUser(req.query.user, req);
+  if (!u) return reply.code(404).send({ error: 'unknown user' });
+  const it = webItems.get(String(req.query.url || ''));
+  if (!it || !it.home) return { image: null, logo: null };
+  const [image, logo] = await Promise.all([storyPhoto(it.home, it.title, String(req.query.url)), siteLogo(it.home)]);
+  return { image, logo };
+});
 app.get('/api/websearch', async (req, reply) => {
   const u = await getUser(req.query.user, req);
   if (!u) return reply.code(404).send({ error: 'unknown user' });
@@ -307,9 +292,14 @@ app.get('/api/websearch', async (req, reply) => {
       const m = /^(.*\S)\s+-\s+([^-]{2,80})$/.exec(it.title);        // "Headline - Source"
       return { title: m ? m[1] : it.title, publisher: m ? m[2].trim() : 'Google News', url: it.link, publishedAt: it.publishedAt, home: homes[i] };
     }).filter((it) => /^https:\/\/news\.google\.com\//.test(it.url));
-    // Logos: at most 3 s in all; whatever isn't ready shows the source's initial instead.
-    await Promise.race([Promise.all(items.map(async (it) => { it.logo = it.home ? await siteLogo(it.home) : null; })), new Promise((r) => setTimeout(r, 3000))]);
-    for (const it of items) { it.logo ??= null; delete it.home; }
+    // Headlines go out at once; pictures are fetched per row afterwards (/api/webphoto), so each
+    // appears as soon as it's found. Already-known pictures come along now.
+    for (const it of items) {
+      webItems.set(it.url, { home: it.home, title: it.title });
+      if (webItems.size > 3000) webItems.delete(webItems.keys().next().value);
+      Object.assign(it, it.home ? knownPicture(it.home, it.url) : { image: null, logo: null, done: true });
+      delete it.home;
+    }
     webCache.set(key, { at: Date.now(), items });
     if (webCache.size > 300) webCache.delete(webCache.keys().next().value);
     return { enabled: true, items };

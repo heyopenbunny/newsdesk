@@ -1106,6 +1106,9 @@ async function runSearch() {
   const my = ++searchSeq;
   searchAbort?.abort(); searchAbort = new AbortController();
   searchSkeleton();
+  // Google News is asked at the same time (it often answers first), but shown only under Newsdesk's
+  // own results, which appear the moment they're ready.
+  const webAsk = api(`/api/websearch?user=${encodeURIComponent(userId)}&q=${encodeURIComponent(text)}`).catch(() => null);
   let r;
   try { r = await api(`/api/search?user=${encodeURIComponent(userId)}&q=${encodeURIComponent(text)}`, { signal: searchAbort.signal }); }
   catch (e) {
@@ -1165,15 +1168,16 @@ async function runSearch() {
   const web = h('div', { class: 'web-results' });
   searchView.replaceChildren(h('section', { class: 'search-results' }, head, fixedNote, hiddenNote, list, web));
   scrollTo(0, 0);
-  showWebResults(web, q, r.items, my);
+  showWebResults(web, q, r.items, my, webAsk);
 }
 
 // Under the stories Newsdesk has: Google News results for the same words (switch in Advanced
 // settings), as plain rows under a small heading, then a link to the full Google search.
-async function showWebResults(box, q, local, my) {
-  let r;
-  try { r = await api(`/api/websearch?user=${encodeURIComponent(userId)}&q=${encodeURIComponent(q)}`); } catch { return; }
-  if (my !== searchSeq || !box.isConnected || !r.enabled) return;
+async function showWebResults(box, q, local, my, webAsk) {
+  box.replaceChildren(h('div', { class: 'web-head' }, h('span', { text: 'From Google News' })), h('p', { class: 'note web-wait', text: 'Looking…' }));
+  const r = await webAsk;
+  if (my !== searchSeq || !box.isConnected) return;
+  if (!r || !r.enabled) { box.replaceChildren(); return; }
   const norm = (t) => String(t).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const have = new Set(local.map((it) => norm(it.title)));
   const items = r.items.filter((it) => !have.has(norm(it.title))).slice(0, 5);   // the top 5; the rest is behind “More on Google”
@@ -1184,14 +1188,30 @@ async function showWebResults(box, q, local, my) {
       h('a', { class: 'web-more', href: google, target: '_blank', rel: 'noopener noreferrer', onclick: open({ url: google, title: `“${q}” on Google`, publisher: 'Google' }) }, 'More on Google ', svg(ICON.external, 13))),
     ...(items.length
       ? items.map((it) => {
-          // The source's logo (Google's feed has no photos); its initial if there's none.
+          // Picture slot: the source's initial at once; the story's photo (found on the source's own
+          // site) or else the site's logo replaces it as soon as it arrives — row by row.
           const tile = h('span', { class: 'web-logo', 'aria-hidden': 'true' }, h('span', { class: 'web-initial', text: (it.publisher.trim()[0] || '?').toUpperCase() }));
-          const logo = safeUrl(it.logo);
-          if (logo) tile.append(h('img', { src: logo, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onload: (e) => { if (e.target.naturalWidth >= 32) tile.classList.add('has-img'); else e.target.remove(); }, onerror: (e) => e.target.remove() }));
-          return h('a', { class: 'mini-row web-row', href: it.url, target: '_blank', rel: 'noopener noreferrer', onclick: open(it) },
+          const showLogo = (url) => {
+            const logo = safeUrl(url);
+            if (logo && !tile.querySelector('img')) tile.append(h('img', { src: logo, alt: '', referrerpolicy: 'no-referrer', onload: (e) => { if (e.target.naturalWidth >= 32) tile.classList.add('has-img'); else e.target.remove(); }, onerror: (e) => e.target.remove() }));
+          };
+          const showPhoto = (url) => {
+            const photo = safeUrl(url);
+            if (photo && tile.isConnected) tile.replaceWith(h('img', { class: 'web-photo', src: photo, alt: '', referrerpolicy: 'no-referrer', onerror: (e) => e.target.replaceWith(tile) }));
+          };
+          const row = h('a', { class: 'mini-row web-row', href: it.url, target: '_blank', rel: 'noopener noreferrer', onclick: open(it) },
             h('span', { class: 'saved-text' }, h('span', { class: 'saved-title', text: it.title }),
               h('span', { class: 'saved-meta', text: `${it.publisher}${it.publishedAt ? ' · ' + ago(it.publishedAt) : ''}` })),
             tile);
+          queueMicrotask(() => {
+            if (it.image) return showPhoto(it.image);
+            showLogo(it.logo);
+            if (it.done) return;
+            api(`/api/webphoto?user=${encodeURIComponent(userId)}&url=${encodeURIComponent(it.url)}`)
+              .then((p) => { if (my !== searchSeq) return; if (p.image) showPhoto(p.image); else showLogo(p.logo); })
+              .catch(() => {});
+          });
+          return row;
         })
       : [h('p', { class: 'note', text: r.error ? `${r.error}.` : 'Nothing more on Google News.' })]),
     h('p', { class: 'web-note', text: 'Your search words were sent to Google to get these. Switch this off in Advanced settings.' }));
