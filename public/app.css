@@ -583,7 +583,7 @@ html { scrollbar-gutter: stable; }
 /* Source logo on a Google News row: a soft tile with the logo (or the source's initial) */
 .web-logo { flex: none; position: relative; width: 44px; height: 44px; border-radius: 10px; background: var(--surface-2); display: grid; place-items: center; overflow: hidden; align-self: center; }
 .web-logo > * { grid-area: 1 / 1; }
-.web-logo img { max-width: 30px; max-height: 30px; width: auto; height: auto; border-radius: 6px; }   /* its own shape, no object-fit */
+.mini-row .web-logo img { max-width: 30px; max-height: 30px; width: auto; height: auto; border-radius: 6px; object-fit: initial; background: none; }   /* its own shape (the 64 px row-photo rule mustn't apply) */
 .web-logo .web-initial { font-size: 17px; font-weight: 700; color: var(--muted); }
 .web-logo.has-img { background: #fff; box-shadow: inset 0 0 0 1px var(--line); }
 .web-logo.has-img .web-initial { visibility: hidden; }

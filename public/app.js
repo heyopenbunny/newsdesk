@@ -1176,7 +1176,7 @@ async function showWebResults(box, q, local, my) {
   if (my !== searchSeq || !box.isConnected || !r.enabled) return;
   const norm = (t) => String(t).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const have = new Set(local.map((it) => norm(it.title)));
-  const items = r.items.filter((it) => !have.has(norm(it.title)));
+  const items = r.items.filter((it) => !have.has(norm(it.title))).slice(0, 5);   // the top 5; the rest is behind “More on Google”
   const google = `https://www.google.com/search?q=${encodeURIComponent(q)}`;
   const open = (it) => (e) => { if (IN_APP) { e.preventDefault(); openStory({ ...it, outlets: 1 }, { external: true }); } };
   box.replaceChildren(
